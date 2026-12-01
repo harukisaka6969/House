@@ -84,7 +84,7 @@ const ID_MESSAGE = (userId: string) =>
   `あなたのLINEユーザーIDです。\n\n${userId}\n\nこれをコピーして、家計簿アプリの「設定」→「LINE通知」に貼り付けて保存してください。\n\n連携後は、このトークで「承認」と送ると買い物の承認待ちを承認、「完了」と送ると今日のリマインダーを完了、「買い物リスト」と送ると西友の買い物リストをふたりに送信（送った分は購入済みに）、「買い物リスト確認」なら購入済みにせず内容だけ確認、「醤油 買い物リスト」で西友のリストに追加、「Amazon醤油 https://…」でAmazonのリストにリンク付きで追加（リンク無しでもOK）、食事・支出・収入・節約アクション・筋トレ・家電操作は文章でも写真でもそのまま送るだけで自動で処理できます。`;
 
 const USAGE_HINT =
-  "認識できませんでした。次のように送ってみてください。\n・食事「朝ごはんは卵かけご飯」「サイゼリヤで外食、満腹度8割」「（作り置きの名前）を150g食べた」「ヨーグルト300グラム」\n・支出「コンビニで480円」\n・収入「給料25万円」\n・節約アクション「コーヒーを自炊した」\n・筋トレ「ベンチプレス60kg10回8回8回」\n・家電「リビングの照明つけて」「おやすみモード」\n・立替（第3口座などの支払いを自分のカードで払ったとき）「コスメ 3800円 立替」、写真を送った直後なら「立替」だけでもOK（返信のボタンでも切替可）\n・友達との割り勘「3人で夜ご飯を食べて50000円だった。2人分」（自分たちの負担分だけを支出にします。「1人分」なら参加した1人の支出に）、写真を送った直後なら「3人で2人分」だけでもOK\n・直前に送った記録の取り消し「取り消し」\n・買い物の承認「承認」\n・今日のリマインダーを完了「完了」\n・西友の買い物リストを送信「買い物リスト」（送った分は購入済みに）\n・買い物リストを見るだけ「買い物リスト確認」\n・西友の買い物リストに追加「醤油 買い物リスト」「醤油、味噌、米 買い物リスト」\n・Amazonの買い物リストに追加「Amazon醤油 https://…」（リンクは無くてもOK）\n（食事・食品パッケージや栄養成分表示・レシート・Amazon等の注文詳細画面のスクリーンショット・トレーニングノートの写真もそのまま送れます。複数枚まとめて送っても1枚ずつ処理します）";
+  "認識できませんでした。次のように送ってみてください。\n・食事「朝ごはんは卵かけご飯」「サイゼリヤで外食、満腹度8割」「（作り置きの名前）を150g食べた」「ヨーグルト300グラム」\n・支出「コンビニで480円」\n・収入「給料25万円」\n・節約アクション「コーヒーを自炊した」\n・筋トレ「ベンチプレス60kg10回8回8回」\n・家電「リビングの照明つけて」「おやすみモード」\n・立替（第3口座などの支払いを自分のカードで払ったとき）「コスメ 3800円 立替」、写真を送った直後なら「立替」だけでもOK（返信のボタンでも切替可）\n・友達との割り勘「3人で夜ご飯を食べて50000円だった。2人分」（自分たちの負担分だけを支出にします。「1人分」なら参加した1人の支出に）、写真を送った直後なら「3人で2人分」だけでもOK\n・直前に送った記録の取り消し「取り消し」\n・買い物の承認「承認」\n・今日のリマインダーを完了「完了」\n・西友の買い物リストを送信「買い物リスト」（送った分は購入済みに）\n・買い物リストを見るだけ「買い物リスト確認」\n・西友の買い物リストに追加「醤油 買い物リスト」「醤油、味噌、米 買い物リスト」\n・Amazonの買い物リストに追加「Amazon醤油 https://…」（リンクは無くてもOK）\n（食事・食品パッケージや栄養成分表示・レシート・Amazon等の注文詳細画面やお店の注文確認メールのスクリーンショット・トレーニングノートの写真もそのまま送れます。複数枚まとめて送っても1枚ずつ処理します）";
 
 async function reply(event: LineEvent, text: string, buttons?: LineQuickReplyButton[]): Promise<void> {
   if (event.replyToken) await replyLineMessage(event.replyToken, text, buttons);
@@ -852,16 +852,18 @@ async function handleImageMessage(event: LineEvent, profileId: string): Promise<
       );
       const total = resolved.reduce((s, e) => s + e.amount, 0);
       const itemLines = resolved.map((e) => `・${e.memo}（${e.amount.toLocaleString()}円）`).join("\n");
-      await recordLineAction(profileId, "expense", { expenseIds: ids }, `Amazon ${resolved.length}件 計${total.toLocaleString()}円（支出）`);
+      // Amazonに限らず、お店の注文確認・決済完了メールも同じ流れで登録する（店名が読めればそれを出す）。
+      const storeLabel = parsed.store ?? "注文";
+      await recordLineAction(profileId, "expense", { expenseIds: ids }, `${storeLabel} ${resolved.length}件 計${total.toLocaleString()}円（支出）`);
       await reply(
         event,
-        `🧾 支出を記録しました（Amazon・${resolved.length}件、計${total.toLocaleString()}円）（${category} / ${account.name}${paymentMethod ? ` / ${paymentMethod}` : ""}）\n${itemLines}`,
+        `🧾 支出を記録しました（${storeLabel}・${resolved.length}件、計${total.toLocaleString()}円）（${category} / ${account.name}${paymentMethod ? ` / ${paymentMethod}` : ""}）\n${itemLines}`,
         await expenseButtons(ids, await profileNameOf(profileId), [account.id])
       );
       return;
     }
 
-    await reply(event, "写真の内容を認識できませんでした。食事・食品パッケージ（栄養成分表示）・レシート・Amazon等の注文詳細・トレーニングノートなどの写真を送ってください。");
+    await reply(event, "写真の内容を認識できませんでした。食事・食品パッケージ（栄養成分表示）・レシート・Amazon等の注文詳細やお店の注文確認メール・トレーニングノートなどの写真を送ってください。");
   } catch (e) {
     if (e instanceof ExpenseValidationError) {
       await reply(event, `記録に失敗しました: ${e.message}`);
