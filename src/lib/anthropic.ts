@@ -377,7 +377,7 @@ export async function classifyLinePhoto(base64: string, mediaType: string): Prom
           { type: "image", source: { type: "base64", media_type: normalizeImageMediaType(mediaType), data: base64 } },
           {
             type: "text",
-            text: "この画像は「食事・料理の写真、または食べる市販食品のパッケージ・栄養成分表示ラベルの写真（缶詰・お菓子・飲料・プロテイン等）」「レシート・領収書」「Amazon等の通販サイトの注文詳細・注文履歴のスクリーンショット」「筋トレ・運動の記録（トレーニングノート、マシンの表示画面、ホワイトボード等）」「それ以外」のどれですか。商品パッケージに栄養成分表示が写っている場合はmealです（レシートと混同しないこと）。meal / receipt / amazon_order / gym / other のいずれか1単語のみを返してください。",
+            text: "この画像は「食事・料理の写真、または食べる市販食品のパッケージ・栄養成分表示ラベルの写真（缶詰・お菓子・飲料・プロテイン等）」「レシート・領収書」「Amazon等の通販サイトの注文詳細・注文履歴のスクリーンショット、またはお店・サービスからの注文確認・予約確認・決済完了のメールや画面（品目と金額が並んでいるもの）」「筋トレ・運動の記録（トレーニングノート、マシンの表示画面、ホワイトボード等）」「それ以外」のどれですか。商品パッケージに栄養成分表示が写っている場合はmealです（レシートと混同しないこと）。meal / receipt / amazon_order / gym / other のいずれか1単語のみを返してください。",
           },
         ],
       },
@@ -399,6 +399,8 @@ export interface AmazonOrderOcrResult {
   /** 画面に表示されている商品ごとの{name, price}。複数の配送グループに分かれるスクリーンショットの場合、
    * その画像に写っている分だけでよい（1メッセージ＝1件の支出として登録するため）。 */
   items: { name: string; price: number | null }[];
+  /** 店名・サービス名（「Amazon」「〇〇洋菓子店」など）。読み取れなければnull。 */
+  store: string | null;
   /** 支払い方法欄のカード番号の下4桁（「ending in 0926」「末尾0926」など）。読み取れなければnull。 */
   card_last4: string | null;
   /** 支払い方法欄の表記（「Visa」「Amazonギフトカード」など）。読み取れなければnull。 */
@@ -425,12 +427,13 @@ export async function ocrAmazonOrder(
           { type: "image", source: { type: "base64", media_type: normalizeImageMediaType(mediaType), data: base64 } },
           {
             type: "text",
-            text: `この通販サイトの注文詳細画面の画像を読み取り、次のJSONのみを返してください。前置きやコードブロックは不要です。
+            text: `この画像（通販サイトの注文詳細画面、またはお店・サービスからの注文確認・予約確認・決済完了メールの画面）を読み取り、次のJSONのみを返してください。前置きやコードブロックは不要です。
 ${accountRuleText(acctList)}
 「Order placed」「注文日」のような注文日の記載が読み取れればYYYY-MM-DD形式で、読み取れなければnullにしてください。
 画面に表示されている商品ごとに{"name":"商品名","price":その商品の価格の数値（日本円、読み取れなければnull）}を、表示されている範囲ですべて配列で入れてください（送料・割引等の行そのものは含めない）。
-支払い方法（Payment method / お支払い方法）の欄にカード番号の末尾（「ending in 0926」「末尾 0926」「****0926」など）があれば、その下4桁の数字だけをcard_last4に入れてください（金額などほかの数字と取り違えないこと。読み取れなければnull）。支払い手段の表記（「Visa」「Mastercard」「Amazonギフトカード」など）があればpayment_textにそのまま入れてください（読み取れなければnull）。
-{"date":"YYYY-MM-DD（不明ならnull）","category":"${categories.join("|")} のいずれか","account":"口座id","items":[{"name":"商品名","price":数値またはnull}, "..."],"card_last4":"カード下4桁の数字、読み取れなければnull","payment_text":"支払い手段の表記、読み取れなければnull"}`,
+店名・サービス名が分かればstoreに入れてください（読み取れなければnull）。
+支払い方法（Payment method / Prepayment / お支払い方法 / 決済方法）の欄にカード番号の末尾（「Card ending in 2015」なども同じ）（「ending in 0926」「末尾 0926」「****0926」など）があれば、その下4桁の数字だけをcard_last4に入れてください（金額などほかの数字と取り違えないこと。読み取れなければnull）。支払い手段の表記（「Visa」「Mastercard」「Amazonギフトカード」など）があればpayment_textにそのまま入れてください（読み取れなければnull）。
+{"date":"YYYY-MM-DD（不明ならnull）","category":"${categories.join("|")} のいずれか","account":"口座id","items":[{"name":"商品名","price":数値またはnull}, "..."],"store":"店名・サービス名、読み取れなければnull","card_last4":"カード下4桁の数字、読み取れなければnull","payment_text":"支払い手段の表記、読み取れなければnull"}`,
           },
         ],
       },
@@ -442,6 +445,7 @@ ${accountRuleText(acctList)}
   return {
     card_last4: cardLast4.length === 4 ? cardLast4 : null,
     payment_text: typeof parsed.payment_text === "string" && parsed.payment_text.trim() ? parsed.payment_text.trim() : null,
+    store: typeof parsed.store === "string" && parsed.store.trim() ? parsed.store.trim() : null,
     date: typeof parsed.date === "string" && parsed.date.trim() ? parsed.date.trim() : null,
     category: typeof parsed.category === "string" && parsed.category ? parsed.category : "その他",
     account: typeof parsed.account === "string" ? parsed.account : undefined,
