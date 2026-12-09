@@ -1,8 +1,11 @@
 "use client";
 
 import {
+  describeFrequency,
+  effectiveHowMet,
   formatMeetingDate,
   groupColor,
+  localToday,
   type NetworkMeeting,
   type PersonDetailResponse,
   type RelationshipDetailResponse,
@@ -110,7 +113,7 @@ export function PersonPanel({
           </span>
         ))}
       </div>
-      <Field label="知り合った経緯" value={p.how_met} />
+      <Field label="知り合った経緯" value={effectiveHowMet(p, detail.connections)} />
       <Field label="メモ" value={p.notes} />
       <Field label="別表記" value={p.aliases.join("、")} />
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 12 }}>
@@ -152,6 +155,40 @@ export function PersonPanel({
   );
 }
 
+/** 会う頻度（会った記録から自動計算）。 */
+function Frequency({ detail }: { detail: RelationshipDetailResponse }) {
+  const f = describeFrequency(detail.stats, localToday());
+  const involvesSelf = detail.a.is_self || detail.b.is_self;
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div className="net-label">会う頻度（{involvesSelf ? "遥希がいた記録" : "2人とも参加した記録"}から計算）</div>
+      <div style={{ fontSize: 13.5 }}>
+        最後に会った: <span className="net-date">{f.last}</span>
+        {f.ago && <span className="net-muted">（{f.ago}）</span>}
+        <span className="net-muted">　{f.recent}</span>
+      </div>
+    </div>
+  );
+}
+
+/** 親密度の推移（古い順）。 */
+function IntimacyHistory({ history }: { history: RelationshipDetailResponse["history"] }) {
+  if (history.length === 0) return <div className="net-muted" style={{ fontSize: 13 }}>まだありません（親密度を設定・変更すると残ります）</div>;
+  return (
+    <ol className="net-timeline">
+      {history.map((h) => (
+        <li key={h.id}>
+          <div style={{ display: "flex", gap: 10, alignItems: "baseline", flexWrap: "wrap" }}>
+            <span className="net-date">{formatMeetingDate(h.as_of, h.as_of_precision)}</span>
+            <IntimacyDots value={h.intimacy} />
+            {h.note && <span className="net-muted" style={{ fontSize: 12.5 }}>{h.note}</span>}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function RelationshipPanel({
   detail,
   selfId,
@@ -183,7 +220,18 @@ export function RelationshipPanel({
       <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 6 }}>
         <span className="net-tag">{r.type}</span>
         <IntimacyDots value={r.intimacy} />
+        {detail.stats?.stale && <span className="net-tag net-stale">1年以上会っていない</span>}
       </div>
+      {(r.first_met || r.how_met) && (
+        <div style={{ marginTop: 8 }}>
+          <div className="net-label">知り合った</div>
+          <div style={{ fontSize: 13.5, whiteSpace: "pre-wrap" }}>
+            {r.first_met && r.first_met_precision && <span className="net-date">{formatMeetingDate(r.first_met, r.first_met_precision)}　</span>}
+            {r.how_met}
+          </div>
+        </div>
+      )}
+      <Frequency detail={detail} />
       <Field label="メモ" value={r.notes} />
       <div style={{ display: "flex", gap: 6, marginTop: 12 }}>
         <button className="mf-btn ghost net-sm" onClick={onEdit}>
@@ -193,6 +241,8 @@ export function RelationshipPanel({
           ＋2人の記録
         </button>
       </div>
+      <div className="net-h">親密度の推移</div>
+      <IntimacyHistory history={detail.history} />
       <div className="net-h">
         {involvesSelf ? "遥希と会った記録" : "2人が一緒に出てくる記録"}（{detail.meetings.length}）
       </div>

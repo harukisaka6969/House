@@ -5,6 +5,7 @@ import { apiDelete, apiPost, apiPut } from "@/lib/apiClient";
 import {
   KNOWN_GROUPS,
   groupColor,
+  localToday,
   personMatches,
   type DatePrecision,
   type NetworkMeeting,
@@ -14,12 +15,13 @@ import {
 
 export const RELATIONSHIP_TYPES = ["夫婦", "親子", "兄弟姉妹", "親戚", "親友", "友人", "同級生", "先輩", "後輩", "同僚", "上司", "部下", "恋人", "知人"];
 
+/** 親密度は「主観的な近さ」だけ。会う頻度は会った記録から自動で計算する。 */
 export const INTIMACY_LABELS: Record<number, string> = {
   5: "5 家族・親友",
-  4: "4 月1回くらい会う",
-  3: "3 年に数回",
+  4: "4 親しい",
+  3: "3 普通に友達",
   2: "2 知り合い",
-  1: "1 一度会っただけ",
+  1: "1 顔見知り",
 };
 
 const splitList = (s: string) =>
@@ -119,6 +121,50 @@ export function PersonPicker({
 
 export function Dot({ color, size = 9 }: { color: string; size?: number }) {
   return <span style={{ display: "inline-block", width: size, height: size, borderRadius: "50%", background: color, flex: "none" }} />;
+}
+
+// ---------------------------------------------------------------------------
+// 精度つきの日付入力（日まで / 月まで / 年だけ）
+
+function toInputValue(date: string, precision: DatePrecision): string {
+  if (precision === "year") return date.slice(0, 4);
+  if (precision === "month") return date.slice(0, 7);
+  return date;
+}
+
+function fromInputValue(v: string, precision: DatePrecision): string | null {
+  if (precision === "year") return /^\d{4}$/.test(v) ? `${v}-01-01` : null;
+  if (precision === "month") return /^\d{4}-\d{2}$/.test(v) ? `${v}-01` : null;
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+}
+
+/** 入力中の文字列と精度。value() で YYYY-MM-DD（不完全なら null）を返す。 */
+function useDateWithPrecision(initial: string | null, initialPrecision: DatePrecision | null, fallback: string) {
+  const [precision, setPrecision] = useState<DatePrecision>(initialPrecision ?? "day");
+  const [input, setInput] = useState(initial ? toInputValue(initial, initialPrecision ?? "day") : fallback);
+  const changePrecision = (p: DatePrecision) => {
+    const iso = fromInputValue(input, precision) ?? (fallback ? fromInputValue(fallback, "day") : null);
+    setPrecision(p);
+    setInput(iso ? toInputValue(iso, p) : "");
+  };
+  return { precision, input, setInput, changePrecision, value: () => fromInputValue(input, precision) };
+}
+
+function DateWithPrecisionInput({ state }: { state: ReturnType<typeof useDateWithPrecision> }) {
+  return (
+    <div style={{ display: "flex", gap: 8 }}>
+      <select className="mf-input" style={{ width: 110 }} value={state.precision} onChange={(e) => state.changePrecision(e.target.value as DatePrecision)}>
+        <option value="day">日まで</option>
+        <option value="month">月まで</option>
+        <option value="year">年だけ</option>
+      </select>
+      {state.precision === "year" ? (
+        <input className="mf-input" inputMode="numeric" value={state.input} onChange={(e) => state.setInput(e.target.value)} placeholder="2019" />
+      ) : (
+        <input className="mf-input" type={state.precision === "month" ? "month" : "date"} value={state.input} onChange={(e) => state.setInput(e.target.value)} />
+      )}
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +299,8 @@ export function RelationshipForm({
   const [type, setType] = useState(editing?.type ?? "");
   const [intimacy, setIntimacy] = useState<string>(editing?.intimacy != null ? String(editing.intimacy) : "");
   const [notes, setNotes] = useState(editing?.notes ?? "");
+  const [howMet, setHowMet] = useState(editing?.how_met ?? "");
+  const firstMet = useDateWithPrecision(editing?.first_met ?? null, editing?.first_met_precision ?? null, "");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const nameOf = (id: string | null) => people.find((p) => p.id === id)?.name ?? "";
@@ -262,9 +310,21 @@ export function RelationshipForm({
       setMsg("2人と関係の種類は必須です");
       return;
     }
+    const firstMetValue = firstMet.value();
+    if (firstMet.input.trim() && !firstMetValue) {
+      setMsg("知り合った時期の形式が正しくありません（空にすると「不明」）");
+      return;
+    }
     setBusy(true);
     setMsg("");
-    const fields = { type, intimacy: intimacy ? Number(intimacy) : null, notes };
+    const fields = {
+      type,
+      intimacy: intimacy ? Number(intimacy) : null,
+      notes,
+      first_met: firstMetValue,
+      first_met_precision: firstMetValue ? firstMet.precision : null,
+      how_met: howMet,
+    };
     try {
       const r = editing
         ? await apiPut<{ relationship: NetworkRelationship }>(`/api/network/relationships/${editing.id}`, fields)
@@ -319,6 +379,13 @@ export function RelationshipForm({
           </option>
         ))}
       </select>
+      <div className="net-muted" style={{ fontSize: 12, marginTop: 4 }}>
+        主観的な近さ。会う頻度は会った記録から自動で出ます。変更すると推移（今日付け）に残ります
+      </div>
+      <label className="mf-fieldlabel">知り合った時期（空なら不明）</label>
+      <DateWithPrecisionInput state={firstMet} />
+      <label className="mf-fieldlabel">知り合った経緯</label>
+      <textarea className="mf-input" rows={2} value={howMet} onChange={(e) => setHowMet(e.target.value)} placeholder="例: ボルダリングジムで隣の壁を登っていた" />
       <label className="mf-fieldlabel">メモ</label>
       <textarea className="mf-input" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
       {msg && <div className="net-error">{msg}</div>}
@@ -338,18 +405,6 @@ export function RelationshipForm({
 
 // ---------------------------------------------------------------------------
 
-function toInputValue(date: string, precision: DatePrecision): string {
-  if (precision === "year") return date.slice(0, 4);
-  if (precision === "month") return date.slice(0, 7);
-  return date;
-}
-
-function fromInputValue(v: string, precision: DatePrecision): string | null {
-  if (precision === "year") return /^\d{4}$/.test(v) ? `${v}-01-01` : null;
-  if (precision === "month") return /^\d{4}-\d{2}$/.test(v) ? `${v}-01` : null;
-  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
-}
-
 export function MeetingForm({
   people,
   selfId,
@@ -367,9 +422,7 @@ export function MeetingForm({
   onDeleted: () => void;
   onCancel: () => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
-  const [precision, setPrecision] = useState<DatePrecision>(editing?.date_precision ?? "day");
-  const [dateInput, setDateInput] = useState(editing ? toInputValue(editing.date, editing.date_precision) : today);
+  const date = useDateWithPrecision(editing?.date ?? null, editing?.date_precision ?? null, localToday());
   const [title, setTitle] = useState(editing?.title ?? "");
   const [place, setPlace] = useState(editing?.place ?? "");
   const [episode, setEpisode] = useState(editing?.episode ?? "");
@@ -381,21 +434,15 @@ export function MeetingForm({
   const [msg, setMsg] = useState("");
   const others = useMemo(() => people.filter((p) => !p.is_self), [people]);
 
-  const changePrecision = (p: DatePrecision) => {
-    const iso = fromInputValue(dateInput, precision) ?? today;
-    setPrecision(p);
-    setDateInput(toInputValue(iso, p));
-  };
-
   const save = async () => {
-    const date = fromInputValue(dateInput, precision);
-    if (!date || !title.trim() || participants.length === 0) {
+    const dateValue = date.value();
+    if (!dateValue || !title.trim() || participants.length === 0) {
       setMsg("日付・タイトル・参加者（遥希以外に1人以上）は必須です");
       return;
     }
     setBusy(true);
     setMsg("");
-    const body = { date, date_precision: precision, title, place, episode, self_attended: selfAttended, participant_ids: participants };
+    const body = { date: dateValue, date_precision: date.precision, title, place, episode, self_attended: selfAttended, participant_ids: participants };
     try {
       if (editing) await apiPut(`/api/network/meetings/${editing.id}`, body);
       else await apiPost("/api/network/meetings", body);
@@ -422,18 +469,7 @@ export function MeetingForm({
   return (
     <FormShell title={editing ? "会った記録を編集" : "会った記録を追加"} onCancel={onCancel}>
       <label className="mf-fieldlabel required">日付</label>
-      <div style={{ display: "flex", gap: 8 }}>
-        <select className="mf-input" style={{ width: 110 }} value={precision} onChange={(e) => changePrecision(e.target.value as DatePrecision)}>
-          <option value="day">日まで</option>
-          <option value="month">月まで</option>
-          <option value="year">年だけ</option>
-        </select>
-        {precision === "year" ? (
-          <input className="mf-input" inputMode="numeric" value={dateInput} onChange={(e) => setDateInput(e.target.value)} placeholder="2019" />
-        ) : (
-          <input className="mf-input" type={precision === "month" ? "month" : "date"} value={dateInput} onChange={(e) => setDateInput(e.target.value)} />
-        )}
-      </div>
+      <DateWithPrecisionInput state={date} />
       <label className="mf-fieldlabel required">タイトル</label>
       <input className="mf-input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="例: 渋谷で飲み" />
       <label className="mf-fieldlabel">場所</label>

@@ -19,17 +19,23 @@ export const personSchema = z.object({
   notes: optText(10000),
 });
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const precision = z.enum(["day", "month", "year"]);
+
 const relationshipFields = {
   type: z.string().trim().min(1).max(40),
   intimacy: z.number().int().min(1).max(5).nullable(),
   notes: optText(5000),
+  first_met: isoDate.nullable().optional(),
+  first_met_precision: precision.nullable().optional(),
+  how_met: optText(2000),
 };
 export const relationshipCreateSchema = z.object({ person_a_id: uuid, person_b_id: uuid, ...relationshipFields });
 export const relationshipUpdateSchema = z.object(relationshipFields);
 
 export const meetingSchema = z.object({
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  date_precision: z.enum(["day", "month", "year"]),
+  date: isoDate,
+  date_precision: precision,
   place: optText(200),
   title: z.string().trim().min(1).max(200),
   episode: optText(20000),

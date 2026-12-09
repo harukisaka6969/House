@@ -2,11 +2,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  KNOWN_GROUPS,
+  describeFrequency,
+  effectiveHowMet,
   escapeHtml,
   filterGraph,
   formatMeetingDate,
   linkDistance,
   linkWidth,
+  localToday,
   meetingsForPair,
   meetingsForPerson,
   nodesWithinHops,
@@ -17,6 +21,7 @@ import {
   type NetworkMeeting,
   type NetworkPerson,
   type NetworkRelationship,
+  type RelationshipStats,
 } from "@/lib/networkGraph";
 
 function person(id: string, over: Partial<NetworkPerson> = {}): NetworkPerson {
@@ -39,7 +44,19 @@ function person(id: string, over: Partial<NetworkPerson> = {}): NetworkPerson {
 }
 
 function rel(a: string, b: string, intimacy: number | null = 3): NetworkRelationship {
-  return { id: `${a}-${b}`, person_a_id: a, person_b_id: b, type: "友人", intimacy, notes: null, created_at: "", updated_at: "" };
+  return {
+    id: `${a}-${b}`,
+    person_a_id: a,
+    person_b_id: b,
+    type: "友人",
+    intimacy,
+    notes: null,
+    first_met: null,
+    first_met_precision: null,
+    how_met: null,
+    created_at: "",
+    updated_at: "",
+  };
 }
 
 function meeting(id: string, date: string, participants: string[], self_attended = true, over: Partial<NetworkMeeting> = {}): NetworkMeeting {
@@ -103,12 +120,51 @@ describe("2D/3D表示", () => {
   it("2D側のコードは3Dライブラリを静的に import しない", () => {
     const root = join(__dirname, "..", "src");
     const read = (f: string) => readFileSync(join(root, f), "utf8");
-    const staticImports = (src: string) => [...src.matchAll(/^import\s[^;]*?from\s+"([^"]+)"/gms)].map((m) => m[1]);
+    const staticImports = (src: string) => [...src.matchAll(/^import\s[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]);
     for (const f of ["components/sections/Network.tsx", "components/network/NetworkCanvas.tsx", "lib/networkGraph.ts"]) {
       const imports = staticImports(read(f));
       expect(imports.filter((i) => /three|force-graph-3d|NetworkCanvas3D/.test(i)), f).toEqual([]);
     }
     expect(read("components/sections/Network.tsx")).toMatch(/dynamic\(\(\) => import\("\.\.\/network\/NetworkCanvas3D"\)/);
+  });
+});
+
+describe("頻度・経緯・グループ（0071）", () => {
+  const stats = (over: Partial<RelationshipStats>): RelationshipStats => ({
+    relationship_id: "r",
+    last_met: null,
+    last_met_precision: null,
+    meetings_12m: 0,
+    meetings_total: 0,
+    stale: false,
+    ...over,
+  });
+
+  it("頻度: 日精度なら何日前か、粗い精度なら期間だけ", () => {
+    expect(describeFrequency(stats({ last_met: "2025-11-03", last_met_precision: "day", meetings_12m: 0, meetings_total: 3 }), "2026-12-09")).toEqual({
+      last: "2025/11/03",
+      ago: "401日前",
+      recent: "直近12か月 0回・全3回",
+    });
+    expect(describeFrequency(stats({ last_met: "2025-05-01", last_met_precision: "month", meetings_12m: 1, meetings_total: 1 }), "2026-12-09").ago).toBeNull();
+    expect(describeFrequency(null, "2026-12-09").last).toBe("記録なし");
+  });
+
+  it("知り合った経緯: 遥希との関係の how_met を優先し、無ければ people.how_met", () => {
+    const self = person("s", { is_self: true, how_met: null });
+    const p = person("p", { how_met: "ピアノ教室" });
+    const withSelf = { ...rel("p", "s"), how_met: "ボルダリングジム" };
+    expect(effectiveHowMet(p, [{ relationship: withSelf, other: self }])).toBe("ボルダリングジム");
+    expect(effectiveHowMet(p, [{ relationship: { ...withSelf, how_met: "  " }, other: self }])).toBe("ピアノ教室");
+    expect(effectiveHowMet(p, [{ relationship: { ...rel("p", "x"), how_met: "別の人経由" }, other: person("x") }])).toBe("ピアノ教室");
+  });
+
+  it("グループ一覧に「趣味」がある", () => {
+    expect(KNOWN_GROUPS).toContain("趣味");
+  });
+
+  it("今日はローカル日付（UTCにしない）", () => {
+    expect(localToday(new Date(2026, 11, 9, 7, 30))).toBe("2026-12-09");
   });
 });
 

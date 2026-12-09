@@ -6,12 +6,14 @@ import {
   meetingsForPerson,
   sortConnections,
   type DatePrecision,
+  type IntimacyHistoryEntry,
   type NetworkGraphResponse,
   type NetworkMeeting,
   type NetworkPerson,
   type NetworkRelationship,
   type PersonDetailResponse,
   type RelationshipDetailResponse,
+  type RelationshipStats,
 } from "./networkGraph";
 
 /** 人間関係ネットワーク（遥希専用）のDBアクセス。呼び出し側は必ず requireNetworkSession() を通すこと。 */
@@ -27,13 +29,16 @@ function fail(e: PgError): never {
 }
 
 export async function getGraph(): Promise<NetworkGraphResponse> {
-  const [peopleRes, relRes] = await Promise.all([
+  const [peopleRes, relRes, statsRes] = await Promise.all([
     db().from("network_people").select("*").order("name"),
     db().from("network_relationships").select("*"),
+    db().rpc("network_relationship_stats"),
   ]);
   if (peopleRes.error) fail(peopleRes.error);
   if (relRes.error) fail(relRes.error);
-  return { people: (peopleRes.data ?? []) as NetworkPerson[], relationships: (relRes.data ?? []) as NetworkRelationship[] };
+  if (statsRes.error) fail(statsRes.error);
+  const stats = Object.fromEntries(((statsRes.data ?? []) as RelationshipStats[]).map((s) => [s.relationship_id, s]));
+  return { people: (peopleRes.data ?? []) as NetworkPerson[], relationships: (relRes.data ?? []) as NetworkRelationship[], stats };
 }
 
 async function getPerson(id: string): Promise<NetworkPerson> {
@@ -124,7 +129,26 @@ export async function getRelationshipDetail(id: string): Promise<RelationshipDet
   const base = a.is_self ? b.id : a.id;
   const raw = await loadMeetings({ ids: await meetingIdsOf(base) });
   const meetings = meetingsForPair(raw, a.id, b.id, selfId);
-  return { relationship: rel, a, b, meetings, names: await peopleNames(namesFor(meetings)) };
+  const [statsRes, histRes] = await Promise.all([
+    db().rpc("network_relationship_stats").eq("relationship_id", id).maybeSingle(),
+    db()
+      .from("network_relationship_history")
+      .select("id, as_of, as_of_precision, intimacy, note, created_at")
+      .eq("relationship_id", id)
+      .order("as_of", { ascending: true })
+      .order("created_at", { ascending: true }),
+  ]);
+  if (statsRes.error) fail(statsRes.error);
+  if (histRes.error) fail(histRes.error);
+  return {
+    relationship: rel,
+    a,
+    b,
+    stats: (statsRes.data as RelationshipStats | null) ?? null,
+    history: (histRes.data ?? []) as IntimacyHistoryEntry[],
+    meetings,
+    names: await peopleNames(namesFor(meetings)),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -185,13 +209,29 @@ export interface RelationshipInput {
   type: string;
   intimacy: number | null;
   notes?: string | null;
+  first_met?: string | null;
+  first_met_precision?: DatePrecision | null;
+  how_met?: string | null;
+}
+
+/** 関係の可変フィールド。親密度の変更はDBのトリガーが履歴（今日付け）に残す。 */
+function relationshipFields(input: Omit<RelationshipInput, "person_a_id" | "person_b_id">) {
+  const firstMet = input.first_met || null;
+  return {
+    type: input.type.trim(),
+    intimacy: input.intimacy,
+    notes: input.notes?.trim() || null,
+    first_met: firstMet,
+    first_met_precision: firstMet ? (input.first_met_precision ?? "day") : null,
+    how_met: input.how_met?.trim() || null,
+  };
 }
 
 export async function createRelationship(input: RelationshipInput): Promise<NetworkRelationship> {
   if (input.person_a_id === input.person_b_id) throw new ApiError(400, "同じ人同士の関係は登録できません");
   const { data, error } = await db()
     .from("network_relationships")
-    .insert({ ...input, type: input.type.trim(), notes: input.notes?.trim() || null })
+    .insert({ person_a_id: input.person_a_id, person_b_id: input.person_b_id, ...relationshipFields(input) })
     .select("*")
     .single();
   if (error) {
@@ -204,7 +244,7 @@ export async function createRelationship(input: RelationshipInput): Promise<Netw
 export async function updateRelationship(id: string, input: Omit<RelationshipInput, "person_a_id" | "person_b_id">): Promise<NetworkRelationship> {
   const { data, error } = await db()
     .from("network_relationships")
-    .update({ type: input.type.trim(), intimacy: input.intimacy, notes: input.notes?.trim() || null })
+    .update(relationshipFields(input))
     .eq("id", id)
     .select("*")
     .maybeSingle();

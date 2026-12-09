@@ -8,7 +8,17 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph3D, { type ForceGraphMethods, type LinkObject, type NodeObject } from "react-force-graph-3d";
-import { CanvasTexture, LinearFilter, Sprite, SpriteMaterial, type WebGLRenderer } from "three";
+import {
+  BufferAttribute,
+  CanvasTexture,
+  Line,
+  LineDashedMaterial,
+  LinearFilter,
+  Sprite,
+  SpriteMaterial,
+  type Object3D,
+  type WebGLRenderer,
+} from "three";
 import {
   THICK_LINK_MIN_INTIMACY,
   escapeHtml,
@@ -24,6 +34,34 @@ type N = NodeObject<GraphNode>;
 type L = LinkObject<GraphNode, GraphLink>;
 
 const DIM_NODE = "#252C33";
+
+// 点線（親密度4以上なのに1年以上会っていない関係）用のマテリアル。状態ごとに1つを共有する
+type DashState = "normal" | "on" | "dim";
+function makeDashMaterial(state: DashState): LineDashedMaterial {
+  const color = state === "on" ? 0xf5a524 : 0xbecddc;
+  const opacity = state === "on" ? 1 : state === "dim" ? 0.08 : 0.8;
+  return new LineDashedMaterial({ color, dashSize: 5, gapSize: 4, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 });
+}
+
+/** 点線は線分の長さ（lineDistance）が要るので、位置更新を自前で行う。 */
+function updateDashedLine(obj: Object3D, start: { x: number; y: number; z: number }, end: { x: number; y: number; z: number }) {
+  const line = obj as Line;
+  const geom = line.geometry;
+  const pos = geom.getAttribute("position") as BufferAttribute | undefined;
+  if (!pos || pos.count !== 2) return false;
+  pos.setXYZ(0, start.x, start.y, start.z);
+  pos.setXYZ(1, end.x, end.y, end.z);
+  pos.needsUpdate = true;
+  let dist = geom.getAttribute("lineDistance") as BufferAttribute | undefined;
+  if (!dist) {
+    dist = new BufferAttribute(new Float32Array(2), 1);
+    geom.setAttribute("lineDistance", dist);
+  }
+  dist.setX(1, Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z));
+  dist.needsUpdate = true;
+  geom.computeBoundingSphere();
+  return true;
+}
 
 /** 名前ラベルのスプライト（表示するのは自分・選択中・その隣接だけなので数は少ない）。 */
 function labelSprite(text: string, bold: boolean, offsetY: number): Sprite {
@@ -79,6 +117,7 @@ export default function NetworkCanvas3D({
 }) {
   const fgRef = useRef<ForceGraphMethods<N, L> | undefined>(undefined);
   const needsFit = useRef(true);
+  const [dashMaterials] = useState(() => ({ normal: makeDashMaterial("normal"), on: makeDashMaterial("on"), dim: makeDashMaterial("dim") }));
   // 3D専用のノード複製（id ごとに使い回して、絞り込みを変えても位置が飛ばないようにする）
   const [cache] = useState(() => new Map<string, N>());
 
@@ -158,9 +197,10 @@ export default function NetworkCanvas3D({
     }, 0);
     return () => {
       clearTimeout(t);
+      for (const m of Object.values(dashMaterials)) m.dispose();
       renderer?.forceContextLoss();
     };
-  }, []);
+  }, [dashMaterials]);
 
   return (
     <ForceGraph3D<GraphNode, GraphLink>
@@ -202,12 +242,19 @@ export default function NetworkCanvas3D({
         if (on) return "#F5A524";
         return l.intimacy == null ? "rgba(160,175,190,0.35)" : `rgba(190,205,220,${0.3 + l.intimacy * 0.12})`;
       }}
-      // 親密度の高い線と選択中の線だけ円柱（太さあり）にし、それ以外は軽い1px線にする
+      // 親密度の高い線と選択中の線だけ円柱（太さあり）にし、それ以外は軽い1px線にする。点線は常に1px線
       linkWidth={(l) => {
+        if (l.stale) return 0;
         if (highlight.linkIds.has(l.id)) return Math.max(1.2, linkWidth(l.intimacy) * 0.5);
         if (l.intimacy != null && l.intimacy >= THICK_LINK_MIN_INTIMACY) return linkWidth(l.intimacy) * 0.35;
         return 0;
       }}
+      linkMaterial={(l) => {
+        if (!l.stale) return undefined as unknown as LineDashedMaterial;
+        if (highlight.linkIds.has(l.id)) return dashMaterials.on;
+        return highlight.active ? dashMaterials.dim : dashMaterials.normal;
+      }}
+      linkPositionUpdate={(obj, { start, end }, l) => (l.stale ? updateDashedLine(obj, start, end) : false)}
       onNodeClick={(n) => onNodeClick(String(n.id))}
       onLinkClick={(l) => onLinkClick(String(l.id))}
       onBackgroundClick={onBackgroundClick}

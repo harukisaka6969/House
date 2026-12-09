@@ -150,6 +150,7 @@ export default function Network() {
       target: r.person_b_id,
       intimacy: r.intimacy,
       type: r.type,
+      stale: data.stats[r.id]?.stale ?? false,
     }));
     return { nodes, links };
   }, [data, groups, hiddenGroups, hideSelf, effectiveFocus, hops, nodeCache]);
@@ -265,7 +266,7 @@ export default function Network() {
       <div className="net-muted" style={{ fontSize: 13.5, lineHeight: 1.7 }}>
         人（丸）をクリックするとプロフィール・繋がり・会った記録、線をクリックすると2人の関係と共通の記録が出ます。
         <br />
-        線は親密なほど太く・短く、点線は親密度が不明な関係です。
+        線は親密なほど太く・短く（親密度不明は細線）。点線は「親密度4以上なのに1年以上会っていない」関係です。
         <br />
         {people.length}人 ・ {data?.relationships.length ?? 0}本の関係
       </div>

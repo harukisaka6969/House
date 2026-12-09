@@ -29,10 +29,36 @@ export interface NetworkRelationship {
   person_a_id: string;
   person_b_id: string;
   type: string;
+  /** 主観的な近さ 1〜5（会う頻度ではない）。null = 不明 */
   intimacy: number | null;
   notes: string | null;
+  /** 知り合った時期（精度で切り詰め済み）と経緯 */
+  first_met: string | null;
+  first_met_precision: DatePrecision | null;
+  how_met: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** 会った記録から計算した頻度（DB関数 network_relationship_stats）。 */
+export interface RelationshipStats {
+  relationship_id: string;
+  last_met: string | null;
+  last_met_precision: DatePrecision | null;
+  meetings_12m: number;
+  meetings_total: number;
+  /** intimacy 4以上なのに365日以上会っていない（記録0件は false） */
+  stale: boolean;
+}
+
+/** 親密度の推移（network_relationship_history）。 */
+export interface IntimacyHistoryEntry {
+  id: string;
+  as_of: string;
+  as_of_precision: DatePrecision;
+  intimacy: number;
+  note: string | null;
+  created_at: string;
 }
 
 export interface NetworkMeeting {
@@ -49,6 +75,8 @@ export interface NetworkMeeting {
 export interface NetworkGraphResponse {
   people: NetworkPerson[];
   relationships: NetworkRelationship[];
+  /** relationship_id → 頻度 */
+  stats: Record<string, RelationshipStats>;
 }
 
 export interface PersonConnection {
@@ -68,6 +96,9 @@ export interface RelationshipDetailResponse {
   relationship: NetworkRelationship;
   a: NetworkPerson;
   b: NetworkPerson;
+  stats: RelationshipStats | null;
+  /** 親密度の推移（古い順） */
+  history: IntimacyHistoryEntry[];
   meetings: NetworkMeeting[];
   names: Record<string, string>;
 }
@@ -105,6 +136,7 @@ const GROUP_COLORS: Record<string, string> = {
   カナダ: "#5FA8F2",
   慶應: "#B38CF2",
   仕事: "#4FD1C5",
+  趣味: "#C9D65B",
   その他: "#93A0AE",
 };
 
@@ -149,6 +181,8 @@ export interface GraphLink {
   target: string;
   intimacy: number | null;
   type: string;
+  /** intimacy 4以上なのに1年以上会っていない → 点線 */
+  stale: boolean;
 }
 
 /** ノードの半径（つながりの多い人ほど大きい。自分は固定で大きめ）。 */
@@ -181,6 +215,42 @@ export function formatMeetingDate(date: string, precision: DatePrecision): strin
   if (precision === "year") return `${y}年`;
   if (precision === "month") return `${y}年${Number(m)}月`;
   return `${y}/${m}/${d}`;
+}
+
+/** 今日（端末のローカル日付）を YYYY-MM-DD で。toISOString() はUTCなので日本の朝に前日になる。 */
+export function localToday(now: Date = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
+/** 頻度の表示（例: 「最後に会ったのは 2025/11/03（402日前）・直近12か月 0回・全 3回」の各部品）。 */
+export function describeFrequency(stats: RelationshipStats | null, today: string): { last: string; ago: string | null; recent: string } {
+  if (!stats || !stats.last_met || !stats.last_met_precision) {
+    return { last: "記録なし", ago: null, recent: `直近12か月 0回` };
+  }
+  let ago: string | null = null;
+  if (stats.last_met_precision === "day") {
+    const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${stats.last_met}T00:00:00Z`)) / 86_400_000);
+    ago = days <= 0 ? "今日" : `${days}日前`;
+  }
+  return {
+    last: formatMeetingDate(stats.last_met, stats.last_met_precision),
+    ago,
+    recent: `直近12か月 ${stats.meetings_12m}回・全${stats.meetings_total}回`,
+  };
+}
+
+/**
+ * 人の「知り合った経緯」の表示: 遥希との関係の how_met を優先し、無ければ people.how_met。
+ * （DB側の network_how_met() と同じ規則）
+ */
+export function effectiveHowMet(person: NetworkPerson, connections: PersonConnection[]): string | null {
+  if (!person.is_self) {
+    const withSelf = connections.find((c) => c.other.is_self);
+    const v = withSelf?.relationship.how_met?.trim();
+    if (v) return v;
+  }
+  return person.how_met;
 }
 
 /** 新しい順。同じ日付なら精度の細かい方を先に。 */

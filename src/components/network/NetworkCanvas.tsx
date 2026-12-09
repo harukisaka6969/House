@@ -122,7 +122,12 @@ export default function NetworkCanvas({
         return l.intimacy == null ? "rgba(160,175,190,0.25)" : `rgba(190,205,220,${0.18 + l.intimacy * 0.09})`;
       }}
       linkWidth={(l) => linkWidth(l.intimacy) * (highlight.linkIds.has(l.id) ? 1.6 : 1)}
-      linkLineDash={(l) => (l.intimacy == null ? [2, 2] : null)}
+      // 点線 = 親密度4以上なのに1年以上会っていない（会った記録から計算）
+      linkLineDash={(l) => {
+        if (!l.stale) return null;
+        const w = linkWidth(l.intimacy);
+        return [Math.max(4, w * 1.6), Math.max(3, w * 1.1)];
+      }}
       linkHoverPrecision={6}
       nodeRelSize={1}
       nodeVal={(n) => radius(n) ** 2}

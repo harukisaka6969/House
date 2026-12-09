@@ -1,5 +1,5 @@
--- 0070_relationship_network.sql の関数・制約・権限の検証。
--- ローカルDB（0001〜0070適用済み）で実行する。全体をトランザクションで包み最後にROLLBACKするので
+-- 0070_relationship_network.sql / 0071_relationship_network_v2.sql の関数・制約・権限の検証。
+-- ローカルDB（0001〜0071適用済み）で実行する。全体をトランザクションで包み最後にROLLBACKするので
 -- データは残らない。本番では実行しないこと。
 --   psql -v ON_ERROR_STOP=1 -d <localdb> -f supabase/tests/network_functions.test.sql
 begin;
@@ -119,13 +119,22 @@ begin
   perform pg_temp.assert((select self_attended from network_meetings where id = mid), 'self in participants -> self_attended true');
   perform pg_temp.assert((select count(*) from network_meeting_participants where meeting_id = mid) = 2, 'self not stored as participant');
 
-  -- 同じ日・同じ参加者（順不同・表記ゆれ）→ 追記
-  r := network_add_meeting('2024-05-03', 'day', null, '二次会', 'カラオケ', array['山田一郎', 'サトウ ハナコ'], true);
-  perform pg_temp.assert(r->>'status' = 'appended' and (r->>'id')::uuid = mid, 'same day same people -> appended: ' || r::text);
+  -- 同じ日・同じ参加者（順不同・表記ゆれ）・同じ場所（表記ゆれ）→ 追記
+  r := network_add_meeting('2024-05-03', 'day', ' 渋谷 ', '二次会', 'カラオケ', array['山田一郎', 'サトウ ハナコ'], true);
+  perform pg_temp.assert(r->>'status' = 'appended' and (r->>'id')::uuid = mid, 'same day same people same place -> appended: ' || r::text);
   perform pg_temp.assert((select episode from network_meetings where id = mid) = E'久しぶりに集合\n\nカラオケ', 'episode appended');
   -- 同じ文は2重に追記しない
-  perform network_add_meeting('2024-05-03', 'day', null, null, 'カラオケ', array['山田一郎', 'サトウ ハナコ']);
+  perform network_add_meeting('2024-05-03', 'day', '渋谷', null, 'カラオケ', array['山田一郎', 'サトウ ハナコ']);
   perform pg_temp.assert((select episode from network_meetings where id = mid) = E'久しぶりに集合\n\nカラオケ', 'same episode not duplicated');
+  -- 同じ日・同じメンツでも場所が違えば別記録（ランチ@渋谷 と 夜飲み@恵比寿）
+  r := network_add_meeting('2024-05-03', 'day', '恵比寿', '夜飲み', null, array['佐藤花子', '山田 一郎']);
+  perform pg_temp.assert(r->>'status' = 'created' and (r->>'id')::uuid <> mid, 'different place -> new: ' || r::text);
+  -- 場所 null は場所 null とだけ同じ
+  r := network_add_meeting('2024-05-03', 'day', null, '電話', 'a', array['佐藤花子', '山田 一郎']);
+  perform pg_temp.assert(r->>'status' = 'created' and (r->>'id')::uuid <> mid, 'null place is not 渋谷: ' || r::text);
+  r := network_add_meeting('2024-05-03', 'day', '  ', null, 'b', array['佐藤花子', '山田 一郎']);
+  perform pg_temp.assert(r->>'status' = 'appended', 'blank place = null place -> appended: ' || r::text);
+  perform pg_temp.assert((select place from network_meetings where id = mid) = '渋谷', 'place of first meeting kept');
 
   -- 参加者が違えば別記録
   r := network_add_meeting('2024-05-03', 'day', '渋谷', '飲み会', null, array['佐藤花子']);
@@ -179,12 +188,149 @@ begin
   raise notice 'network function tests: ALL PASSED';
 end $$;
 
+-- 0071: tags / 関係の時期・経緯 / 親密度の履歴 / 頻度の計算 ------------------------------
+do $$
+declare
+  r jsonb;
+  self_id uuid; ken uuid; mai uuid; rel uuid; rel2 uuid; rel3 uuid; n int; failed boolean; st record;
+begin
+  select id into self_id from network_people where is_self;
+
+  -- tags: 重複なし（表記ゆれも同一視）で追加。null は変更しない
+  r := network_upsert_person('木村 健', 'きむら けん', null, '趣味', null, null, p_tags => array['ボルダリング', ' ', 'ボルダリング']);
+  ken := (r->>'id')::uuid;
+  perform pg_temp.assert((select tags from network_people where id = ken) = array['ボルダリング'], 'tags on create deduped');
+  perform network_upsert_person('木村 健', p_tags => array['ﾎﾞﾙﾀﾞﾘﾝｸﾞ', '乗馬']);
+  perform pg_temp.assert((select tags from network_people where id = ken) = array['ボルダリング', '乗馬'], 'tags appended without dup: '
+    || (select tags::text from network_people where id = ken));
+  perform network_upsert_person('木村 健', null, null, null, null, 'メモ');
+  perform pg_temp.assert((select cardinality(tags) from network_people where id = ken) = 2, 'null tags keeps tags');
+
+  -- 関係: 新規作成時に type は必須（人も作らない）
+  failed := false;
+  begin
+    perform network_upsert_relationship('遥希', '誰か 新人');
+  exception when others then failed := true;
+  end;
+  perform pg_temp.assert(failed, 'type required on create');
+  perform pg_temp.assert(not exists (select 1 from network_people where name = '誰か 新人'), 'no person created when type missing');
+
+  -- 関係: 作成時の intimacy は履歴の1行目になる（as_of は精度で切り詰め）
+  r := network_upsert_relationship('遥希', '木村 健', '友人', 3, null,
+    p_as_of => '2020-04-15', p_as_of_precision => 'year',
+    p_first_met => '2019-06-20', p_first_met_precision => 'month', p_how_met => 'ボルダリングジムで隣の壁', p_history_note => '最初');
+  perform pg_temp.assert(r->>'status' = 'created' and r->>'history' = 'added', 'rel with history created: ' || r::text);
+  rel := (r->>'id')::uuid;
+  perform pg_temp.assert((select count(*) from network_relationship_history where relationship_id = rel) = 1, 'one history row');
+  perform pg_temp.assert((select as_of = '2020-01-01' and as_of_precision = 'year' and intimacy = 3 and note = '最初'
+    from network_relationship_history where relationship_id = rel), 'history row truncated by precision');
+  perform pg_temp.assert((select first_met = '2019-06-01' and first_met_precision = 'month' and how_met = 'ボルダリングジムで隣の壁'
+    from network_relationships where id = rel), 'first_met truncated, how_met saved');
+
+  -- 同じ intimacy → 履歴は増えない。type null は変更しない、first_met/how_met も null は変更しない
+  r := network_upsert_relationship('木村健', 'ハルキ', null, 3, 'メモ');
+  perform pg_temp.assert(r->>'history' = 'none', 'same intimacy -> no history: ' || r::text);
+  perform pg_temp.assert((select type = '友人' and first_met = '2019-06-01' and how_met is not null and notes = 'メモ'
+    from network_relationships where id = rel), 'null args keep type/first_met/how_met');
+
+  -- 変更 → 今日（日本時間）付けで履歴が増え、現在値も変わる
+  r := network_upsert_relationship('遥希', '木村 健', null, 5);
+  perform pg_temp.assert(r->>'history' = 'added', 'changed intimacy -> history added: ' || r::text);
+  perform pg_temp.assert((select intimacy from network_relationships where id = rel) = 5, 'current intimacy updated');
+  perform pg_temp.assert((select max(as_of) from network_relationship_history where relationship_id = rel) = network_today(), 'as_of default today (JST)');
+
+  -- 同じ日にもう一度変える → 行は増えず今日の行が書き換わる。直前の値に戻すと今日の行は消える
+  r := network_upsert_relationship('遥希', '木村 健', null, 4, null, p_history_note => '言い直し');
+  perform pg_temp.assert(r->>'history' = 'added', 'same-day change reported: ' || r::text);
+  perform pg_temp.assert((select count(*) from network_relationship_history where relationship_id = rel) = 2, 'same-day change merged');
+  perform pg_temp.assert((select intimacy = 4 and note = '言い直し' from network_relationship_history where relationship_id = rel and as_of = network_today()), 'same-day row rewritten');
+  perform network_upsert_relationship('遥希', '木村 健', null, 3);
+  perform pg_temp.assert((select count(*) from network_relationship_history where relationship_id = rel) = 1, 'revert to previous value removes same-day row');
+  perform network_upsert_relationship('遥希', '木村 健', null, 5);
+  perform pg_temp.assert((select count(*) from network_relationship_history where relationship_id = rel) = 2, 'back to 5');
+
+  -- 最新より前の時点 → 履歴にだけ追加、現在値は変えない。同じものは2重に入れない
+  r := network_upsert_relationship('遥希', '木村 健', null, 4, null, p_as_of => '2023-06-10', p_as_of_precision => 'month');
+  perform pg_temp.assert(r->>'history' = 'past_added', 'past as_of -> past_added: ' || r::text);
+  perform pg_temp.assert((select intimacy from network_relationships where id = rel) = 5, 'past value does not change current');
+  r := network_upsert_relationship('遥希', '木村 健', null, 4, null, p_as_of => '2023-06-25', p_as_of_precision => 'month');
+  perform pg_temp.assert(r->>'history' = 'none', 'same past value not duplicated: ' || r::text);
+  perform pg_temp.assert((select count(*) from network_relationship_history where relationship_id = rel) = 3, 'three history rows');
+
+  -- 不正な精度
+  failed := false;
+  begin
+    perform network_upsert_relationship('遥希', '木村 健', null, 4, null, p_as_of_precision => 'week');
+  exception when others then failed := true;
+  end;
+  perform pg_temp.assert(failed, 'invalid as_of precision rejected');
+
+  -- 表示用の経緯: 遥希との関係の how_met を優先
+  perform pg_temp.assert((select how_met from network_search_people('木村')) = 'ボルダリングジムで隣の壁', 'search shows relationship how_met');
+  r := network_upsert_person('松本 舞', 'まつもと まい', 'マイ', '趣味', 'ピアノ教室', null);
+  mai := (r->>'id')::uuid;
+  perform pg_temp.assert((select how_met from network_search_people('松本')) = 'ピアノ教室', 'falls back to people.how_met');
+  r := network_upsert_person('木村 健', null, 'マイ', null, null, null, p_force_create => true);
+  perform pg_temp.assert(r->>'status' = 'created', 'force create for candidates check');
+  r := network_upsert_person('木村 健');
+  perform pg_temp.assert(r->>'status' = 'ambiguous' and r->'candidates'->0->>'how_met' = 'ボルダリングジムで隣の壁',
+    'candidates show relationship how_met: ' || r::text);
+
+  -- 頻度の計算（今日を 2026-12-09 に固定）---------------------------------------
+  -- 遥希―木村（intimacy 5）: 遥希が居合わせた 2025年（年精度 → 2025-12-31 扱い）だけ
+  perform network_add_meeting('2025-03-01', 'year', 'ジム', 'セッション', null, array[ken::text]);
+  -- 遥希がいなかった記録は遥希との線に数えない
+  perform network_add_meeting('2026-11-01', 'day', 'ジム', '2人で', null, array[ken::text, mai::text], false);
+  -- 未来の記録は数えない
+  perform network_add_meeting('2027-01-10', 'day', 'ジム', '予定', null, array[ken::text]);
+  select * into st from network_relationship_stats('2026-12-09') s where s.relationship_id = rel;
+  perform pg_temp.assert(st.last_met = '2025-01-01' and st.last_met_precision = 'year', 'self edge last_met: ' || st::text);
+  perform pg_temp.assert(st.meetings_12m = 1 and st.meetings_total = 1, 'year-precision counted within 12m by period end: ' || st::text);
+  perform pg_temp.assert(not st.stale, 'not stale (period end 2025-12-31 is < 365 days ago)');
+  -- 1年後から見ると stale
+  select * into st from network_relationship_stats('2027-01-05') s where s.relationship_id = rel;
+  perform pg_temp.assert(st.stale and st.meetings_12m = 0 and st.meetings_total = 1, 'stale from 2027-01-05 (2025 is outside 12m, future meeting 2027-01-10 not yet counted): ' || st::text);
+
+  -- 他人同士（木村―松本, intimacy 4）: 2人とも参加した記録だけ。遥希の在不在は問わない
+  r := network_upsert_relationship(ken::text, mai::text, '友人', 4);
+  rel2 := (r->>'id')::uuid;
+  select * into st from network_relationship_stats('2026-12-09') s where s.relationship_id = rel2;
+  perform pg_temp.assert(st.last_met = '2026-11-01' and st.meetings_12m = 1 and st.meetings_total = 1 and not st.stale, 'others edge: ' || st::text);
+  select * into st from network_relationship_stats('2028-01-01') s where s.relationship_id = rel2;
+  perform pg_temp.assert(st.stale, 'others edge stale after a year');
+
+  -- 遥希―松本（intimacy 4）: 遥希がいた記録が無い → 記録0件は stale にしない
+  r := network_upsert_relationship('遥希', '松本 舞', '友人', 4);
+  rel3 := (r->>'id')::uuid;
+  select * into st from network_relationship_stats('2026-12-09') s where s.relationship_id = rel3;
+  perform pg_temp.assert(st.last_met is null and st.meetings_total = 0 and not st.stale, 'no meetings -> not stale: ' || st::text);
+  -- intimacy 3 以下は会っていなくても stale にしない
+  perform network_add_meeting('2020-01-01', 'day', '駅', '偶然', null, array[mai::text]);
+  update network_relationships set intimacy = 3 where id = rel3;
+  select * into st from network_relationship_stats('2026-12-09') s where s.relationship_id = rel3;
+  perform pg_temp.assert(st.meetings_total = 1 and not st.stale, 'intimacy 3 never stale: ' || st::text);
+  -- 全関係が1行ずつ返る
+  perform pg_temp.assert((select count(*) from network_relationship_stats()) = (select count(*) from network_relationships), 'one row per relationship');
+
+  -- 直接UPDATE（アプリ経路）でも履歴に残る（今日作った行と同じ時点なので1行のまま 3 に書き換わる）。null に戻すのは残さない
+  perform pg_temp.assert((select count(*) = 1 and max(intimacy) = 3 from network_relationship_history where relationship_id = rel3), 'direct update logged: '
+    || (select count(*) from network_relationship_history where relationship_id = rel3));
+  update network_relationships set intimacy = null where id = rel3;
+  perform pg_temp.assert((select count(*) from network_relationship_history where relationship_id = rel3) = 1, 'null not logged');
+
+  -- 関係を消すと履歴も消える
+  delete from network_relationships where id = rel;
+  perform pg_temp.assert(not exists (select 1 from network_relationship_history where relationship_id = rel), 'history cascade');
+
+  raise notice 'network v2 tests: ALL PASSED';
+end $$;
+
 -- 権限: anon / authenticated からはテーブルも関数も使えない ------------------------
 do $$
 declare
   t text; f text;
 begin
-  foreach t in array array['network_people','network_relationships','network_meetings','network_meeting_participants'] loop
+  foreach t in array array['network_people','network_relationships','network_meetings','network_meeting_participants','network_relationship_history'] loop
     if has_table_privilege('anon', t, 'select') or has_table_privilege('authenticated', t, 'select')
        or has_table_privilege('anon', t, 'insert') or has_table_privilege('authenticated', t, 'insert') then
       raise exception 'ASSERT FAILED: % readable/writable by anon/authenticated', t;
@@ -210,7 +356,26 @@ set local role service_role;
 insert into network_people (name, name_kana) values ('サービス 確認', 'さーびす');
 select network_save_meeting(null, current_date, 'day', null, '確認', null, true,
   array[(select id from network_people where name = 'サービス 確認')]);
+-- アプリ経路: 関係の作成・親密度の変更で履歴がトリガーで残る（ヘルパー関数の権限込み）
+insert into network_relationships (person_a_id, person_b_id, type, intimacy, first_met, first_met_precision)
+select s.id, p.id, '確認', 2, '2024-05-20', 'month' from network_people s, network_people p where s.is_self and p.name = 'サービス 確認';
+update network_relationships set intimacy = 3
+where person_b_id = (select id from network_people where name = 'サービス 確認') or person_a_id = (select id from network_people where name = 'サービス 確認');
+
+select count(*) >= 1 as service_stats_ok from network_relationship_stats();
 reset role;
+do $$
+begin
+  -- 作成(2)→同じ日に3へ変更 → 今日の1行が3になっている
+  if (select count(*) filter (where h.intimacy = 3) from network_relationship_history h join network_relationships r on r.id = h.relationship_id where r.type = '確認') <> 1
+     or (select count(*) from network_relationship_history h join network_relationships r on r.id = h.relationship_id where r.type = '確認') <> 1 then
+    raise exception 'ASSERT FAILED: service_role writes not logged to history';
+  end if;
+  if (select first_met from network_relationships where type = '確認') <> '2024-05-01' then
+    raise exception 'ASSERT FAILED: first_met not truncated on service_role insert';
+  end if;
+  raise notice 'service_role tests: ALL PASSED';
+end $$;
 set local role anon;
 do $$
 begin
@@ -222,6 +387,16 @@ begin
   begin
     perform network_upsert_person('x');
     raise exception 'ASSERT FAILED: anon could execute network_upsert_person';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform 1 from network_relationship_history;
+    raise exception 'ASSERT FAILED: anon could read network_relationship_history';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform * from network_relationship_stats();
+    raise exception 'ASSERT FAILED: anon could execute network_relationship_stats';
   exception when insufficient_privilege then null;
   end;
   raise notice 'anon denial tests: ALL PASSED';
