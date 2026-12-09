@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
+  escapeHtml,
   filterGraph,
   formatMeetingDate,
   linkDistance,
@@ -7,6 +10,7 @@ import {
   meetingsForPair,
   meetingsForPerson,
   nodesWithinHops,
+  nodeRadius,
   normalizeName,
   personMatches,
   sortConnections,
@@ -82,6 +86,29 @@ describe("表示", () => {
       { relationship: rel("s", "c", 5), other: person("c") },
     ]);
     expect(sorted.map((c) => c.other.id)).toEqual(["c", "b", "a"]);
+  });
+});
+
+describe("2D/3D表示", () => {
+  it("ツールチップに入る名前はHTMLとして解釈されない", () => {
+    expect(escapeHtml(`<b>"A&B"</b>'s`)).toBe("&lt;b&gt;&quot;A&amp;B&quot;&lt;/b&gt;&#39;s");
+  });
+
+  it("ノードはつながりが多いほど大きく、自分は固定サイズ", () => {
+    expect(nodeRadius({ isSelf: false, degree: 9 })).toBeGreaterThan(nodeRadius({ isSelf: false, degree: 1 }));
+    expect(nodeRadius({ isSelf: true, degree: 0 })).toBe(nodeRadius({ isSelf: true, degree: 50 }));
+  });
+
+  // 2D表示中に three.js を読み込まないための構造上の約束（3D は動的 import でだけ参照する）
+  it("2D側のコードは3Dライブラリを静的に import しない", () => {
+    const root = join(__dirname, "..", "src");
+    const read = (f: string) => readFileSync(join(root, f), "utf8");
+    const staticImports = (src: string) => [...src.matchAll(/^import\s[^;]*?from\s+"([^"]+)"/gms)].map((m) => m[1]);
+    for (const f of ["components/sections/Network.tsx", "components/network/NetworkCanvas.tsx", "lib/networkGraph.ts"]) {
+      const imports = staticImports(read(f));
+      expect(imports.filter((i) => /three|force-graph-3d|NetworkCanvas3D/.test(i)), f).toEqual([]);
+    }
+    expect(read("components/sections/Network.tsx")).toMatch(/dynamic\(\(\) => import\("\.\.\/network\/NetworkCanvas3D"\)/);
   });
 });
 

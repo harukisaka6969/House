@@ -131,6 +131,50 @@ export function linkDistance(intimacy: number | null): number {
   return 22 + (6 - i) * 26;
 }
 
+/** 3D表示で太い線（円柱）にする親密度の下限。それ未満は軽い1px線で描く。 */
+export const THICK_LINK_MIN_INTIMACY = 4;
+
+/** グラフに渡すノード。force-graph が x/y(/z)/vx/vy を書き込む。 */
+export interface GraphNode {
+  id: string;
+  name: string;
+  group: string;
+  isSelf: boolean;
+  degree: number;
+}
+
+export interface GraphLink {
+  id: string;
+  source: string;
+  target: string;
+  intimacy: number | null;
+  type: string;
+}
+
+/** ノードの半径（つながりの多い人ほど大きい。自分は固定で大きめ）。 */
+export function nodeRadius(n: Pick<GraphNode, "isSelf" | "degree">): number {
+  return n.isSelf ? 9 : 3.2 + Math.sqrt(n.degree) * 1.5;
+}
+
+/** ツールチップ（HTMLとして描画される）に名前を入れる前のエスケープ。 */
+export function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+}
+
+/** ブラウザで WebGL が使えるか（3D表示の可否）。 */
+export function webglAvailable(): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const c = document.createElement("canvas");
+    const gl = c.getContext("webgl2") ?? c.getContext("webgl");
+    // 判定用に作ったコンテキストはすぐ手放す（ブラウザの同時コンテキスト数に上限がある）
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    return !!gl;
+  } catch {
+    return false;
+  }
+}
+
 /** 日付を精度に合わせて表示する（day: 2024/05/03, month: 2024年5月, year: 2024年）。 */
 export function formatMeetingDate(date: string, precision: DatePrecision): string {
   const [y, m, d] = date.split("-");

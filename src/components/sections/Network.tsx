@@ -8,6 +8,9 @@ import {
   filterGraph,
   groupColor,
   personMatches,
+  webglAvailable,
+  type GraphLink,
+  type GraphNode,
   type NetworkGraphResponse,
   type NetworkMeeting,
   type NetworkPerson,
@@ -16,7 +19,6 @@ import {
   type RelationshipDetailResponse,
 } from "@/lib/networkGraph";
 import { SectionHead } from "../common";
-import type { GraphLink, GraphNode } from "../network/NetworkCanvas";
 import { PersonPanel, RelationshipPanel } from "../network/NetworkDetail";
 import { Dot, MeetingForm, PersonForm, RelationshipForm } from "../network/NetworkForms";
 
@@ -24,6 +26,11 @@ import { Dot, MeetingForm, PersonForm, RelationshipForm } from "../network/Netwo
 const NetworkCanvas = dynamic(() => import("../network/NetworkCanvas"), {
   ssr: false,
   loading: () => <div className="net-canvas-loading">グラフを準備中…</div>,
+});
+// 3D は別チャンク。3D に切り替えたときに初めて three.js ごと読み込む（2D表示中は一切読み込まない）
+const NetworkCanvas3D = dynamic(() => import("../network/NetworkCanvas3D"), {
+  ssr: false,
+  loading: () => <div className="net-canvas-loading">3D表示を準備中…</div>,
 });
 
 type Selection = { kind: "person"; id: string } | { kind: "rel"; id: string } | null;
@@ -48,6 +55,8 @@ export default function Network() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [hiddenGroups, setHiddenGroups] = useState<Set<string>>(new Set());
   const [hideSelf, setHideSelf] = useState(false);
+  const [view, setView] = useState<"2d" | "3d">("2d");
+  const [viewError, setViewError] = useState("");
   const [hops, setHops] = useState<number | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
@@ -263,6 +272,25 @@ export default function Network() {
     );
   }
 
+  // 2D/3D 共通のプロパティ（描画部分だけが別物で、選択や詳細パネルは共通）
+  const canvasProps = {
+    nodes,
+    links,
+    width: size.width,
+    height: size.height,
+    selectedNodeId: selection?.kind === "person" ? selection.id : null,
+    selectedLinkId: selection?.kind === "rel" ? selection.id : null,
+    centerOn,
+    onNodeClick: (id: string) => selectPerson(id),
+    onLinkClick: (id: string) => {
+      setForm(null);
+      setSelection({ kind: "rel", id });
+    },
+    onBackgroundClick: () => {
+      if (!form) setSelection(null);
+    },
+  };
+
   return (
     <section className="mf-section net-root">
       <SectionHead no="31" title="人間関係" sub="友人・家族・仕事の繋がり。遥希だけが見られます。" />
@@ -336,6 +364,28 @@ export default function Network() {
       </div>
 
       <div className="net-toolbar">
+        <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+          <span className="net-muted">表示</span>
+          <div className="mf-chips">
+            <button className={"mf-chipbtn net-chip" + (view === "2d" ? " on" : "")} onClick={() => setView("2d")}>
+              2D
+            </button>
+            <button
+              className={"mf-chipbtn net-chip" + (view === "3d" ? " on" : "")}
+              onClick={() => {
+                if (!webglAvailable()) {
+                  setViewError("このブラウザでは3D表示（WebGL）が使えません");
+                  return;
+                }
+                setViewError("");
+                setView("3d");
+              }}
+            >
+              3D
+            </button>
+          </div>
+          {viewError && <span className="net-error">{viewError}</span>}
+        </div>
         <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
           <input type="checkbox" checked={hideSelf} onChange={(e) => setHideSelf(e.target.checked)} />
           自分ノードを隠す
@@ -373,23 +423,11 @@ export default function Network() {
       <div className="net-layout">
         <div className="net-graph" ref={wrapRef}>
           {data ? (
-            <NetworkCanvas
-              nodes={nodes}
-              links={links}
-              width={size.width}
-              height={size.height}
-              selectedNodeId={selection?.kind === "person" ? selection.id : null}
-              selectedLinkId={selection?.kind === "rel" ? selection.id : null}
-              centerOn={centerOn}
-              onNodeClick={(id) => selectPerson(id)}
-              onLinkClick={(id) => {
-                setForm(null);
-                setSelection({ kind: "rel", id });
-              }}
-              onBackgroundClick={() => {
-                if (!form) setSelection(null);
-              }}
-            />
+            view === "3d" ? (
+              <NetworkCanvas3D {...canvasProps} />
+            ) : (
+              <NetworkCanvas {...canvasProps} />
+            )
           ) : (
             <div className="net-canvas-loading" style={{ height: size.height }}>
               読み込み中…
@@ -397,6 +435,7 @@ export default function Network() {
           )}
           <div className="net-legend">
             {nodes.length}人表示中
+            {view === "3d" && <span className="net-muted"> ・ドラッグで回転／右ドラッグで移動／ホイールでズーム</span>}
           </div>
         </div>
         <aside className="net-panel">{panel}</aside>

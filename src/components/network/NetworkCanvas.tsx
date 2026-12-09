@@ -2,31 +2,12 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import ForceGraph2D, { type ForceGraphMethods, type LinkObject, type NodeObject } from "react-force-graph-2d";
-import { groupColor, linkDistance, linkWidth } from "@/lib/networkGraph";
+import { escapeHtml, groupColor, linkDistance, linkWidth, nodeRadius as radius, type GraphLink, type GraphNode } from "@/lib/networkGraph";
 
-/** force-graph が x/y/vx/vy を書き込むノード。再描画をまたいで同じオブジェクトを使い回し、位置を保つ。 */
-export interface GraphNode {
-  id: string;
-  name: string;
-  group: string;
-  isSelf: boolean;
-  degree: number;
-}
-
-export interface GraphLink {
-  id: string;
-  source: string;
-  target: string;
-  intimacy: number | null;
-  type: string;
-}
+export type { GraphLink, GraphNode };
 
 type N = NodeObject<GraphNode>;
 type L = LinkObject<GraphNode, GraphLink>;
-
-function radius(n: GraphNode): number {
-  return n.isSelf ? 9 : 3.2 + Math.sqrt(n.degree) * 1.5;
-}
 
 export default function NetworkCanvas({
   nodes,
@@ -145,7 +126,7 @@ export default function NetworkCanvas({
       linkHoverPrecision={6}
       nodeRelSize={1}
       nodeVal={(n) => radius(n) ** 2}
-      nodeLabel={(n) => `${n.name}（${n.group}）`}
+      nodeLabel={(n) => escapeHtml(`${n.name}（${n.group}）`)}
       nodeCanvasObject={(node, ctx, scale) => {
         const n = node as N;
         if (n.x == null || n.y == null) return;
