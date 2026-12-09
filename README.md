@@ -17,6 +17,7 @@ npm install
 - `0001_init.sql` — スキーマ全体（profiles, webauthn_credentials, accounts, expenses, incomes, investments, custom_categories, other_counts）と初期4口座の投入
 - `0002_add_expense_entries.sql` — 支出の一括追加＋「その他」カテゴリ自動昇格をトランザクション内で行うDB関数
 - `0003_v2.sql` — v2追加機能（買いたいものリスト・将来設計・メンテナンス管理・家族アカウント）のテーブル・profiles.role列・関連DB関数
+- `0070_relationship_network.sql` — 人間関係ネットワーク（遥希専用。仕様は `DATA_SPEC.md`、Claudeチャットからの自動登録ルールは `CHAT_SPEC.md`）
 
 ### 3. 環境変数
 

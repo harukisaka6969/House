@@ -1,6 +1,7 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import { getSession, type SessionPayload } from "./session";
+import { NETWORK_OWNER_SLUG } from "./networkGraph";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public extra?: Record<string, unknown>) {
@@ -34,6 +35,13 @@ export async function requireFamilySession(): Promise<SessionPayload> {
 export async function requireKioskOrOwnerSession(): Promise<SessionPayload> {
   const session = await requireSession();
   if (session.role !== "owner" && session.role !== "kiosk") throw new ApiError(403, "この操作には権限がありません");
+  return session;
+}
+
+/** 人間関係ネットワーク専用: 遥希（NETWORK_OWNER_SLUG）の owner セッション以外は、アリサ・家族・キオスクも含めて403。 */
+export async function requireNetworkSession(): Promise<SessionPayload> {
+  const session = await requireOwnerSession();
+  if (session.slug !== NETWORK_OWNER_SLUG) throw new ApiError(403, "この機能にはアクセスできません");
   return session;
 }
 

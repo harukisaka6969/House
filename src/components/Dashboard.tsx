@@ -10,6 +10,7 @@ import { DashboardProvider, useDashboard } from "./DashboardContext";
 import AppBadgeSync from "./AppBadgeSync";
 import PullToRefresh from "./PullToRefresh";
 import { SectionHead } from "./common";
+import { NETWORK_OWNER_SLUG } from "@/lib/networkGraph";
 
 // 各セクションは実際に開いたときだけ読み込む（初回起動時のJSバンドルを最小限にするため）。
 const SECTION_LOADING = (
@@ -50,6 +51,7 @@ const SavingsActions = dyn(() => import("./sections/SavingsActions"));
 const SavingsHistory = dyn(() => import("./sections/SavingsHistory"));
 const ItemHistorySearch = dyn(() => import("./sections/ItemHistorySearch"));
 const People = dyn(() => import("./sections/People"));
+const Network = dyn(() => import("./sections/Network"));
 const BodyGoal = dyn(() => import("./sections/BodyGoal"));
 const CarTrip = dyn(() => import("./sections/CarTrip"));
 const Settings = dyn(() => import("./sections/Settings"));
@@ -123,10 +125,23 @@ const MENU_GROUPS: { label: string; items: [string, string][] }[] = [
     ],
   },
   {
+    label: "🕸 つながり",
+    items: [["network", "㉛ 人間関係"]],
+  },
+  {
     label: "⚙️ 設定",
     items: [["settings", "⑦ 設定"]],
   },
 ];
+
+/** 遥希専用の項目（人間関係ネットワーク）は遥希のセッションにだけ出す。APIも遥希以外は403。 */
+const OWNER_ONLY_VIEWS: Record<string, string> = { network: NETWORK_OWNER_SLUG };
+
+function menuGroupsFor(slug: string) {
+  return MENU_GROUPS.map((g) => ({ ...g, items: g.items.filter(([id]) => !OWNER_ONLY_VIEWS[id] || OWNER_ONLY_VIEWS[id] === slug) })).filter(
+    (g) => g.items.length > 0
+  );
+}
 
 export default function Dashboard({ slug }: { slug: string }) {
   const [me, setMe] = useState<MeResponse | null>(null);
@@ -228,7 +243,7 @@ function DashboardInner() {
                 ☰
               </button>
               <div className={"mf-drawer" + (menuOpen ? " open" : "")}>
-                {MENU_GROUPS.map((group, gi) => (
+                {menuGroupsFor(me?.profile.slug ?? "").map((group, gi) => (
                   <div key={group.label}>
                     {gi > 0 && <div className="mf-drawsep" />}
                     <div className="mf-drawgroup">{group.label}</div>
@@ -341,6 +356,7 @@ function DashboardInner() {
               {view === "savingsHistory" && <SavingsHistory />}
               {view === "itemHistory" && <ItemHistorySearch />}
               {view === "people" && <People />}
+              {view === "network" && me?.profile.slug === NETWORK_OWNER_SLUG && <Network />}
               {view === "bodyGoal" && <BodyGoal />}
               {view === "carTrip" && <CarTrip />}
               {view === "settings" && <Settings />}
