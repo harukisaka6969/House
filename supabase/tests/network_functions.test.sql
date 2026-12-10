@@ -1,5 +1,5 @@
--- 0070_relationship_network.sql / 0071_relationship_network_v2.sql の関数・制約・権限の検証。
--- ローカルDB（0001〜0071適用済み）で実行する。全体をトランザクションで包み最後にROLLBACKするので
+-- 0070_relationship_network.sql / 0071_relationship_network_v2.sql / 0072_network_rename_person.sql の関数・制約・権限の検証。
+-- ローカルDB（0001〜0072適用済み）で実行する。全体をトランザクションで包み最後にROLLBACKするので
 -- データは残らない。本番では実行しないこと。
 --   psql -v ON_ERROR_STOP=1 -d <localdb> -f supabase/tests/network_functions.test.sql
 begin;
@@ -325,6 +325,78 @@ begin
   raise notice 'network v2 tests: ALL PASSED';
 end $$;
 
+-- 0072: 表示名の変更 -------------------------------------------------------
+do $$
+declare
+  pid uuid;
+  other uuid;
+  res jsonb;
+  p network_people;
+begin
+  select (network_upsert_person('改名 前子', 'かいめい まえこ', null, '慶應'))->>'id' into pid;
+  update network_people set aliases = array['マエコ', '改名 新子'] where id = pid;
+
+  -- 旧 name は aliases の末尾へ。新しい name と同じ alias は外れる
+  res := network_rename_person(pid, ' 改名 新子 ');
+  select * into p from network_people where id = pid;
+  if res->>'status' <> 'renamed' or p.name <> '改名 新子' or p.aliases <> array['マエコ', '改名 前子'] then
+    raise exception 'ASSERT FAILED: rename basic % %', res, p.aliases;
+  end if;
+  -- 旧名でも照合できる
+  if (select count(*) from network_resolve('改名前子') r where r.id = pid) <> 1 then
+    raise exception 'ASSERT FAILED: old name not resolvable after rename';
+  end if;
+  -- 同じ名前 → unchanged
+  if network_rename_person(pid, '改名 新子')->>'status' <> 'unchanged' then
+    raise exception 'ASSERT FAILED: rename unchanged';
+  end if;
+  -- 表記だけの違い（空白）→ name は直すが aliases は増えない
+  res := network_rename_person(pid, '改名新子');
+  select * into p from network_people where id = pid;
+  if p.name <> '改名新子' or p.aliases <> array['マエコ', '改名 前子'] then
+    raise exception 'ASSERT FAILED: rename spacing-only %', p.aliases;
+  end if;
+  -- 旧名に戻す → 旧名は aliases から外れ、直前の名前が入る（正規化で同じなら入らない）
+  res := network_rename_person(pid, '改名 前子');
+  select * into p from network_people where id = pid;
+  if p.name <> '改名 前子' or p.aliases <> array['マエコ', '改名新子'] then
+    raise exception 'ASSERT FAILED: rename back %', p.aliases;
+  end if;
+  -- 既に aliases にある旧名は2重に足さない
+  update network_people set aliases = array['改名 前子2'] where id = pid;
+  update network_people set name = '改名 前子2' where id = pid;
+  res := network_rename_person(pid, '改名 三代目');
+  select * into p from network_people where id = pid;
+  if p.aliases <> array['改名 前子2'] then
+    raise exception 'ASSERT FAILED: rename duplicate alias %', p.aliases;
+  end if;
+  -- 他の人と同じ名前 → 変更はするが same_name_people で知らせる
+  select (network_upsert_person('改名 重複', p_force_create => true))->>'id' into other;
+  res := network_rename_person(pid, '改名 重複');
+  if res->>'status' <> 'renamed' or jsonb_array_length(res->'same_name_people') <> 1
+     or (res->'same_name_people'->0->>'id')::uuid <> other then
+    raise exception 'ASSERT FAILED: rename same_name_people %', res;
+  end if;
+  -- 不正な入力
+  begin
+    perform network_rename_person(pid, '  ');
+    raise exception 'ASSERT FAILED: empty name accepted';
+  exception when raise_exception then
+    if sqlerrm like 'ASSERT FAILED%' then raise; end if;
+  end;
+  begin
+    perform network_rename_person(gen_random_uuid(), '誰か');
+    raise exception 'ASSERT FAILED: unknown id accepted';
+  exception when raise_exception then
+    if sqlerrm like 'ASSERT FAILED%' then raise; end if;
+  end;
+  -- security definer
+  if not (select prosecdef from pg_proc where oid = 'network_rename_person(uuid,text)'::regprocedure) then
+    raise exception 'ASSERT FAILED: rename not security definer';
+  end if;
+  raise notice 'network rename tests: ALL PASSED';
+end $$;
+
 -- 権限: anon / authenticated からはテーブルも関数も使えない ------------------------
 do $$
 declare
@@ -397,6 +469,11 @@ begin
   begin
     perform * from network_relationship_stats();
     raise exception 'ASSERT FAILED: anon could execute network_relationship_stats';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform network_rename_person(gen_random_uuid(), 'x');
+    raise exception 'ASSERT FAILED: anon could execute network_rename_person';
   exception when insufficient_privilege then null;
   end;
   raise notice 'anon denial tests: ALL PASSED';

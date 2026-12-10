@@ -22,6 +22,25 @@ select * from network_search_people('田中');
 戻り値は id, name, name_kana, nickname, aliases, group_name, how_met, is_self の表。
 how_met は「遥希との関係の how_met」を優先して返す（無ければ人の how_met）。
 
+### 0-2. 表示名の変更（network_rename_person）
+
+```
+network_rename_person(
+  p_id       uuid,  -- 変える人の id（network_search_people で確認する）
+  p_new_name text   -- 新しい表示名
+) returns jsonb
+```
+
+- name を p_new_name に変え、**旧 name は aliases に移す**（旧名でも検索・照合できる）。新しい名前と同じ alias は aliases から外す。
+- 空白・全角半角・カナの違いだけなら、表記だけ直して aliases には足さない。
+- 他の人と同じ名前になっても変更はする。その人たちは `same_name_people` で返るので、遥希に知らせる。
+- 戻り値: `{"status":"renamed","id":...,"name":...,"aliases":[...],"same_name_people":[...]}`。今と同じ名前なら `"unchanged"`。
+- `network_upsert_person` は既存と違う表記の名前を aliases に足すだけで、name は変えない。**表示名を変えたいとき（結婚で姓が変わった、正式名が分かった など）はこの関数を使う。**
+
+```sql
+select network_rename_person('xxxxxxxx-....-uuid', '佐藤 花子');  -- 旧姓「田中 花子」は aliases に残る
+```
+
 ### 1. network_upsert_person
 
 ```
@@ -155,8 +174,9 @@ where s.stale;
 | status | 意味 | 次にやること |
 |---|---|---|
 | `created` / `updated` / `appended` | 完了 | `created_people` が空でなければ、新しく作られた人を遥希に報告する。後で group_name などを補う |
+| `renamed` / `unchanged` | 表示名の変更の完了 / 変更なし | `same_name_people` が空でなければ、同じ名前の人がいることを遥希に知らせる |
 | `ambiguous` | **何も登録されていない**（関係・記録の場合、未登録の人の作成も含めて何もしていない） | 候補一覧（id・name・name_kana・nickname・group_name・tags・how_met）を遥希に見せて、どの人か確認する。決まったら、名前の代わりに id（uuid 文字列）を渡して呼び直す。人の場合は `p_id` / `p_force_create` を使う |
-| エラー（例外） | 入力が不正（intimacy が範囲外、日付が不完全、精度の値が不正、参加者0人、同じ人同士、新規の関係で type が無い など） | 直して呼び直す |
+| エラー（例外） | 入力が不正（intimacy が範囲外、日付が不完全、精度の値が不正、参加者0人、同じ人同士、新規の関係で type が無い、改名先が空、id が存在しない など） | 直して呼び直す |
 
 ## 自動登録の手順
 
@@ -167,24 +187,28 @@ where s.stale;
 5. 会った記録は `network_add_meeting` で登録する。場所は分かる範囲で必ず入れる（重複判定に使う）。
 6. 親密度が変わったと分かったら、`network_upsert_relationship` で p_intimacy を渡す。時期が分かれば p_as_of も渡す。
 7. `ambiguous` が返ったら、推測で選ばずに遥希に確認する。
+   - 表示名そのものを変えるとき（改姓・正式名が判明 など）は `network_rename_person` を使う。
 8. 最後に、登録・更新・追記した内容を短く報告する（`history` が `added` / `past_added` なら親密度の推移に残ったことも書く）。
 
 ## group_name の一覧
 
 | group_name | 対象 |
 |---|---|
-| `家族` | 遥希の家族・親戚、妻 |
-| `アリサ側` | アリサの家族・親戚・友人 |
+| `自分` | 遥希本人専用（最初から登録済み）。他の人には使わない |
+| `家族` | 遥希とアリサ両方の家族・親戚（妻も含む） |
+| `JAL` | JAL の同僚・関係者 |
 | `インド` | インド時代（8〜14歳）の知り合い |
+| `市川学園` | 市川学園の同級生・先輩後輩・先生 |
 | `カナダ` | カナダ時代（16〜18歳）の知り合い |
 | `慶應` | 大学関係 |
-| `仕事` | 仕事関係 |
+| `仕事` | 仕事関係（JAL 以外） |
 | `趣味` | 趣味・行きつけで知り合った人（ボルダリング、乗馬、ピアノ、行きつけの店 など） |
 | `その他` | 上のどれにも当てはまらない人 |
 
+- `アリサ側` は廃止。アリサの家族・親戚は `家族` に入れる。アリサの友人は、知り合った場所のグループ（JAL など）か `その他` に入れる。
 - 主グループは1つだけ選ぶ。
 - それ以外の所属や、趣味の中身（`ボルダリング` `乗馬` `ピアノ` `店名` など）は p_tags で付ける。
-- 一覧にない新しいグループ名も使えるが、乱立させないこと。
+- 一覧にない新しいグループ名も使えるが、固定色が付かない（名前から自動で色が決まる）。乱立させないこと。
 
 ## intimacy（親密度）の基準
 
