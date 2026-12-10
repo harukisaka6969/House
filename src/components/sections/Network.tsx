@@ -4,9 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { apiGet } from "@/lib/apiClient";
 import {
+  LAYOUT_STORAGE_KEY,
   degreeMap,
   filterGraph,
   groupColor,
+  mergeLayout,
+  orderGroups,
+  parseLayout,
   personMatches,
   webglAvailable,
   type GraphLink,
@@ -68,6 +72,9 @@ export default function Network() {
   const wrapRef = useRef<HTMLDivElement>(null);
   // force-graph が書き込む位置(x/y)を保つため、ノードオブジェクトを id ごとに使い回す（再描画を起こさない可変キャッシュ）
   const [nodeCache] = useState(() => new Map<string, GraphNode>());
+  // 前回収束したときの配置（localStorage）。中身は id と座標だけ
+  const [savedLayout] = useState(() => (typeof window === "undefined" ? {} : parseLayout(window.localStorage.getItem(LAYOUT_STORAGE_KEY))));
+  const [relayoutSeq, setRelayoutSeq] = useState(0);
 
   const loadGraph = useCallback(() => {
     apiGet<NetworkGraphResponse>("/api/network/graph")
@@ -115,7 +122,7 @@ export default function Network() {
   const groups = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of people) if (!p.is_self) counts.set(p.group_name, (counts.get(p.group_name) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    return orderGroups(counts.keys()).map((g) => [g, counts.get(g)!] as [string, number]);
   }, [people]);
 
   const effectiveFocus = hops == null ? null : focusId ?? selfId;
@@ -136,7 +143,21 @@ export default function Network() {
     for (const p of data.people) {
       if (!filtered.nodeIds.has(p.id)) continue;
       // 同じオブジェクトを使い回して、絞り込みを変えてもノードの位置が飛ばないようにする
-      const n = cache.get(p.id) ?? { id: p.id, name: p.name, group: p.group_name, isSelf: p.is_self, degree: 0 };
+      let n = cache.get(p.id);
+      if (!n) {
+        n = { id: p.id, name: p.name, group: p.group_name, isSelf: p.is_self, degree: 0 };
+        // 前回の配置から始める（固定していた人は固定のまま）
+        const saved = savedLayout[p.id];
+        if (saved) {
+          const sn = n as GraphNode & { x?: number; y?: number; fx?: number; fy?: number };
+          sn.x = saved[0];
+          sn.y = saved[1];
+          if (saved[2] === 1) {
+            sn.fx = saved[0];
+            sn.fy = saved[1];
+          }
+        }
+      }
       n.name = p.name;
       n.group = p.group_name;
       n.isSelf = p.is_self;
@@ -151,9 +172,26 @@ export default function Network() {
       intimacy: r.intimacy,
       type: r.type,
       stale: data.stats[r.id]?.stale ?? false,
+      touchesSelf: r.person_a_id === selfId || r.person_b_id === selfId,
     }));
     return { nodes, links };
-  }, [data, groups, hiddenGroups, hideSelf, effectiveFocus, hops, nodeCache]);
+  }, [data, groups, hiddenGroups, hideSelf, effectiveFocus, hops, nodeCache, savedLayout, selfId]);
+
+  // 物理演算が止まったら配置を保存する（隠れている人の保存済み座標は残し、削除された人は消す）
+  const saveLayout = useCallback(
+    (shown: GraphNode[]) => {
+      if (!data) return;
+      try {
+        const prev = parseLayout(window.localStorage.getItem(LAYOUT_STORAGE_KEY));
+        const keep = new Set(data.people.map((p) => p.id));
+        const next = mergeLayout(prev, shown as (GraphNode & { x?: number; y?: number; fx?: number; fy?: number })[], keep);
+        window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // 保存できなくても表示には影響しない（プライベートモード等）
+      }
+    },
+    [data]
+  );
 
   const searchHits = useMemo(() => (query.trim() ? people.filter((p) => personMatches(p, query)).slice(0, 10) : []), [people, query]);
 
@@ -266,7 +304,9 @@ export default function Network() {
       <div className="net-muted" style={{ fontSize: 13.5, lineHeight: 1.7 }}>
         人（丸）をクリックするとプロフィール・繋がり・会った記録、線をクリックすると2人の関係と共通の記録が出ます。
         <br />
-        線は親密なほど太く・短く（親密度不明は細線）。点線は「親密度4以上なのに1年以上会っていない」関係です。
+        線は親密なほど太く・濃く・短く（親密度が空欄の線は細く薄い）。自分につながる線は薄め。点線は「親密度4以上なのに1年以上会っていない」関係です。
+        <br />
+        人をドラッグするとその位置に固定（右クリックで解除）。「再配置」で固定していない人を並べ直します。
         <br />
         {people.length}人 ・ {data?.relationships.length ?? 0}本の関係
       </div>
@@ -387,6 +427,11 @@ export default function Network() {
           </div>
           {viewError && <span className="net-error">{viewError}</span>}
         </div>
+        {view === "2d" && (
+          <button className="mf-btn ghost net-sm" onClick={() => setRelayoutSeq((n) => n + 1)} title="固定していない人を並べ直す">
+            再配置
+          </button>
+        )}
         <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
           <input type="checkbox" checked={hideSelf} onChange={(e) => setHideSelf(e.target.checked)} />
           自分ノードを隠す
@@ -427,7 +472,7 @@ export default function Network() {
             view === "3d" ? (
               <NetworkCanvas3D {...canvasProps} />
             ) : (
-              <NetworkCanvas {...canvasProps} />
+              <NetworkCanvas {...canvasProps} relayoutSeq={relayoutSeq} onLayoutSettled={saveLayout} />
             )
           ) : (
             <div className="net-canvas-loading" style={{ height: size.height }}>
