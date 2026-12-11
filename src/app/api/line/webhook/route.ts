@@ -821,10 +821,16 @@ async function handleImageMessage(event: LineEvent, profileId: string): Promise<
       return;
     }
 
-    if (kind === "amazon_order") {
+    // 「それ以外」と判定された画像も、普段と違う形式のレシート・決済画面かもしれないので一度読んでみる。
+    // 支払いが完了した画面と読めて金額も取れたときだけ登録し、それ以外は従来どおり案内を返す。
+    if (kind === "amazon_order" || kind === "other") {
       const [categories, accounts] = await Promise.all([getAllCategories(), getAccounts()]);
       const parsed = await ocrAmazonOrder(content.base64, content.mediaType, categories, accounts);
       const items = parsed.items.filter((i): i is { name: string; price: number } => i.price !== null);
+      if (kind === "other" && (!parsed.is_purchase || items.length === 0)) {
+        await reply(event, "写真の内容を認識できませんでした。食事・食品パッケージ（栄養成分表示）・レシート・注文完了画面や決済完了メール・トレーニングノートなどの写真を送ってください。");
+        return;
+      }
       if (items.length === 0) {
         await reply(event, "注文内容の金額を読み取れませんでした。アプリから登録してください。");
         return;
@@ -863,7 +869,6 @@ async function handleImageMessage(event: LineEvent, profileId: string): Promise<
       return;
     }
 
-    await reply(event, "写真の内容を認識できませんでした。食事・食品パッケージ（栄養成分表示）・レシート・Amazon等の注文詳細やお店の注文確認メール・トレーニングノートなどの写真を送ってください。");
   } catch (e) {
     if (e instanceof ExpenseValidationError) {
       await reply(event, `記録に失敗しました: ${e.message}`);
