@@ -74,4 +74,18 @@ describe("resolvePaymentMethod", () => {
     expect(resolvePaymentMethod({ rawText: "ＰａｙＰａｙ払い" })).toBe("PayPay");
     expect(resolvePaymentMethod({ rawText: "末尾６７２５" })).toBe("共用カード");
   });
+
+  it("末尾2〜3桁しか見えないカード番号でも、既知のカードに一意に絞れれば判定する", () => {
+    // モバイルオーダーの「470881********15」→ 遥希SMBC(2015)
+    expect(resolvePaymentMethod({ cardLast4: "15" })).toBe("遥希SMBC");
+    expect(resolvePaymentMethod({ cardLast4: "926" })).toBe("アリサEPOS");
+  });
+
+  it("末尾の数字で一意に絞れれば採用し、見つからなければ決めつけない", () => {
+    // "88"で終わる既知カードは共用カード(9088)だけ。"00"で終わるものは無い
+    expect(resolvePaymentMethod({ cardLast4: "88" })).toBe("共用カード");
+    expect(resolvePaymentMethod({ cardLast4: "00" })).toBe("カード(末尾00)");
+    // "26"で終わるのは0926(アリサEPOS)と5626(遥希PayPayカード)の2種類 → 決めない
+    expect(resolvePaymentMethod({ cardLast4: "26" })).toBe("カード(末尾26)");
+  });
 });

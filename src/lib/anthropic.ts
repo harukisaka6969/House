@@ -136,7 +136,7 @@ dateには、レシートに印字された購入日（取引日）をYYYY-MM-DD
 レシートに「○%OFF」「定価○○円→○○円」のような割引の表示がある場合は、discount_percentにその割引率（0〜99の数値）を入れてください。割引の表示が無ければdiscount_percentはnullにしてください。割引額そのものの計算は不要です（率だけでよい）。
 レシートに「スター リワード」「ポイント」「クーポン」などで商品代金の全額または一部が相殺されている明細がある場合、その商品名をredeemed_item、相殺される前のその商品の通常価格をredeemed_original_priceに入れてください（無ければ両方null）。この場合でも、totalはレシートに印字された最終的な支払合計をそのまま入れてください（0円になっている場合はtotalも0にしてください。読み取り失敗ではありません）。
 レシートの支払い方法の内訳に「ギフトカード」「eGift」「Starbucks Card」などギフトカード・プリペイドカードの類で総合計の一部または全部が充当されている行がある場合（例:「Starbucks eGift（つり銭なし）500」）、その充当された金額をgift_card_amountに入れてください（読み取れなければnull）。これは特定の商品の値引きではなく、総合計に対する支払い手段の内訳です。redeemed_itemとは別の項目なので、両方該当すれば両方入れてください。
-レシートの支払い欄にクレジットカード番号（「****6725」「XXXX XXXX XXXX 6725」のようにマスクされていることが多い）が印字されていれば、その下4桁の数字だけをcard_last4に入れてください（読み取れなければnull）。合計金額など他の数字と取り違えないこと。
+レシートの支払い欄にクレジットカード番号（「****6725」「XXXX XXXX XXXX 6725」のようにマスクされていることが多い）が印字されていれば、その下4桁の数字だけをcard_last4に入れてください（読み取れなければnull）。合計金額など他の数字と取り違えないこと。末尾が4桁未満しか見えない場合（例「470881********15」）は、マスクの後ろに見えている末尾の数字だけ（例"15"）を入れ、先頭側の数字は入れないでください。
 支払い手段の表記（「VISA」「クレジット」「PayPay」「現金」「Suica」「電子マネー」など）があれば、その文字列をそのままpayment_textに入れてください（読み取れなければnull）。
 itemsには、レシートに記載されている購入品ごとに{"name":"商品名","price":その商品単体の価格の数値（読み取れなければnull）}を、読み取れる範囲でできるだけ具体的にすべて配列で入れてください。小計・割引・ポイント等の行そのものは含めないでください。読み取れなければ空配列にしてください。
 {"date":"YYYY-MM-DD（不明ならnull）","date_text":"レシート上の日付表記そのまま、無ければnull","store":"店名","total":合計金額の数値（レシート記載通貨のまま、換算しない。0円の場合も0を入れる）,"category":"${categories.join("|")} のいずれか","account":"口座id","currency":"ISO 4217コード。日本円なら\\"JPY\\"","discount_percent":割引率の数値、読み取れなければnull,"redeemed_item":"ポイント等で相殺された商品名、無ければnull","redeemed_original_price":その商品の通常価格の数値、無ければnull,"gift_card_amount":ギフトカード等で充当された金額の数値、無ければnull,"items":[{"name":"購入品名","price":数値またはnull}, "..."],"card_last4":"カード下4桁の数字、読み取れなければnull","payment_text":"支払い手段の表記、読み取れなければnull"}`,
@@ -160,7 +160,7 @@ itemsには、レシートに記載されている購入品ごとに{"name":"商
   return {
     ...rest,
     date,
-    card_last4: cardLast4.length === 4 ? cardLast4 : null,
+    card_last4: cardLast4.length >= 2 ? cardLast4 : null,
     payment_text: typeof parsed.payment_text === "string" && parsed.payment_text.trim() ? parsed.payment_text.trim() : null,
     currency: (parsed.currency || "JPY").toUpperCase(),
     discount_percent: Number.isFinite(discount) && discount > 0 && discount < 100 ? discount : null,
@@ -377,7 +377,7 @@ export async function classifyLinePhoto(base64: string, mediaType: string): Prom
           { type: "image", source: { type: "base64", media_type: normalizeImageMediaType(mediaType), data: base64 } },
           {
             type: "text",
-            text: "この画像は「食事・料理の写真、または食べる市販食品のパッケージ・栄養成分表示ラベルの写真（缶詰・お菓子・飲料・プロテイン等）」「レシート・領収書」「Amazon等の通販サイトの注文詳細・注文履歴のスクリーンショット、またはお店・サービスからの注文確認・予約確認・決済完了のメールや画面（品目と金額が並んでいるもの）」「筋トレ・運動の記録（トレーニングノート、マシンの表示画面、ホワイトボード等）」「それ以外」のどれですか。商品パッケージに栄養成分表示が写っている場合はmealです（レシートと混同しないこと）。meal / receipt / amazon_order / gym / other のいずれか1単語のみを返してください。",
+            text: "この画像は「食事・料理の写真、または食べる市販食品のパッケージ・栄養成分表示ラベルの写真（缶詰・お菓子・飲料・プロテイン等）」「レシート・領収書」「Amazon等の通販サイトの注文詳細・注文履歴のスクリーンショット、またはお店・サービスからの注文確認・予約確認・決済完了のメールや画面、モバイルオーダー・アプリ決済・チケット購入完了・利用明細など、何かにお金を払ったことが分かる画面（紙のレシート以外で、品目や金額が表示されているもの）」「筋トレ・運動の記録（トレーニングノート、マシンの表示画面、ホワイトボード等）」「それ以外」のどれですか。商品パッケージに栄養成分表示が写っている場合はmealです（レシートと混同しないこと）。meal / receipt / amazon_order / gym / other のいずれか1単語のみを返してください。",
           },
         ],
       },
@@ -405,6 +405,8 @@ export interface AmazonOrderOcrResult {
   card_last4: string | null;
   /** 支払い方法欄の表記（「Visa」「Amazonギフトカード」など）。読み取れなければnull。 */
   payment_text: string | null;
+  /** 実際に支払い・購入が完了した（または確定した）ことを示す画面か。商品ページ・カートなど未購入の画面はfalse。 */
+  is_purchase: boolean;
 }
 
 /** Amazon等の通販サイトの注文詳細画面のスクリーンショット → {date, category, account, items}。
@@ -427,13 +429,14 @@ export async function ocrAmazonOrder(
           { type: "image", source: { type: "base64", media_type: normalizeImageMediaType(mediaType), data: base64 } },
           {
             type: "text",
-            text: `この画像（通販サイトの注文詳細画面、またはお店・サービスからの注文確認・予約確認・決済完了メールの画面）を読み取り、次のJSONのみを返してください。前置きやコードブロックは不要です。
+            text: `この画像（通販サイトの注文詳細画面、お店・サービスからの注文確認・予約確認・決済完了メール、モバイルオーダーの注文完了画面、アプリ決済・チケット購入の完了画面など、支払いが分かる画面）を読み取り、次のJSONのみを返してください。前置きやコードブロックは不要です。
 ${accountRuleText(acctList)}
 「Order placed」「注文日」のような注文日の記載が読み取れればYYYY-MM-DD形式で、読み取れなければnullにしてください。
 画面に表示されている商品ごとに{"name":"商品名","price":その商品の価格の数値（日本円、読み取れなければnull）}を、表示されている範囲ですべて配列で入れてください（送料・割引等の行そのものは含めない）。
 店名・サービス名が分かればstoreに入れてください（読み取れなければnull）。
-支払い方法（Payment method / Prepayment / お支払い方法 / 決済方法）の欄にカード番号の末尾（「Card ending in 2015」なども同じ）（「ending in 0926」「末尾 0926」「****0926」など）があれば、その下4桁の数字だけをcard_last4に入れてください（金額などほかの数字と取り違えないこと。読み取れなければnull）。支払い手段の表記（「Visa」「Mastercard」「Amazonギフトカード」など）があればpayment_textにそのまま入れてください（読み取れなければnull）。
-{"date":"YYYY-MM-DD（不明ならnull）","category":"${categories.join("|")} のいずれか","account":"口座id","items":[{"name":"商品名","price":数値またはnull}, "..."],"store":"店名・サービス名、読み取れなければnull","card_last4":"カード下4桁の数字、読み取れなければnull","payment_text":"支払い手段の表記、読み取れなければnull"}`,
+支払い方法（Payment method / Prepayment / お支払い方法 / 決済方法）の欄にカード番号の末尾（「Card ending in 2015」なども同じ）（「ending in 0926」「末尾 0926」「****0926」など）があれば、その下4桁の数字だけをcard_last4に入れてください（金額などほかの数字と取り違えないこと。読み取れなければnull）。「470881********15」のように末尾が4桁未満しか見えない場合は、マスク（*やX）の後ろに見えている末尾の数字だけ（この例なら"15"）を入れてください。先頭側の数字（この例の470881）は絶対に入れないこと。
+画面が実際に支払い・購入・注文が完了（確定）したことを示すならis_purchaseをtrue、商品ページ・カート・見積もり・広告など、まだ払っていない画面ならfalseにしてください。支払い手段の表記（「Visa」「Mastercard」「Amazonギフトカード」など）があればpayment_textにそのまま入れてください（読み取れなければnull）。
+{"date":"YYYY-MM-DD（不明ならnull）","category":"${categories.join("|")} のいずれか","account":"口座id","items":[{"name":"商品名","price":数値またはnull}, "..."],"store":"店名・サービス名、読み取れなければnull","card_last4":"カード下4桁の数字、読み取れなければnull","payment_text":"支払い手段の表記、読み取れなければnull","is_purchase":true または false}`,
           },
         ],
       },
@@ -443,7 +446,9 @@ ${accountRuleText(acctList)}
   const parsed = JSON.parse(text) as Partial<AmazonOrderOcrResult>;
   const cardLast4 = typeof parsed.card_last4 === "string" ? parsed.card_last4.replace(/[^0-9]/g, "").slice(-4) : "";
   return {
-    card_last4: cardLast4.length === 4 ? cardLast4 : null,
+    // 末尾2〜3桁しか見えない画面もあるため、2桁以上なら残す（照合はresolvePaymentMethod側で行う）。
+    card_last4: cardLast4.length >= 2 ? cardLast4 : null,
+    is_purchase: parsed.is_purchase !== false,
     payment_text: typeof parsed.payment_text === "string" && parsed.payment_text.trim() ? parsed.payment_text.trim() : null,
     store: typeof parsed.store === "string" && parsed.store.trim() ? parsed.store.trim() : null,
     date: typeof parsed.date === "string" && parsed.date.trim() ? parsed.date.trim() : null,

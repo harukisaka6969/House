@@ -92,6 +92,12 @@ export function resolvePaymentMethod(hints: PaymentMethodHints): string | null {
   const last4 = (hints.cardLast4 ?? "").replace(/[^0-9]/g, "").slice(-4);
 
   if (last4 && CARD_LAST4[last4]) return CARD_LAST4[last4];
+  // モバイルオーダー等では「470881********15」のように末尾2〜3桁しか見えないことがある。
+  // 既知のカードで末尾が一致するものが1種類（同じ呼び名）に絞れれば、それとみなす。
+  if (last4.length >= 2 && last4.length < 4) {
+    const labels = new Set(Object.entries(CARD_LAST4).filter(([k]) => k.endsWith(last4)).map(([, v]) => v));
+    if (labels.size === 1) return [...labels][0];
+  }
 
   const fromText = findKnownLast4(raw);
   if (fromText) return CARD_LAST4[fromText];
